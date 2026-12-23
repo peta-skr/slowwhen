@@ -37,3 +37,17 @@ Goで作り、AWS Lambdaで動かします。個人が自分のアカウント�
 **1回実行するごとに0.01ドルかかります。** 費用を取得するAPI(Cost Explorer)が有料のためです。
 初めて使うときは、AWSのコンソールでCost Explorerを一度開いて有効にしてください。使えるまで約1日かかります。
 IAMユーザーで開けないときは、ルートユーザーでサインインして開きます。
+
+### Discordにも送る
+
+まず、URLを入力する準備をします。コマンドに直接書かないのは、シェルの履歴に残さないためです。
+
+```sh
+read -rs DISCORD_WEBHOOK_URL && export DISCORD_WEBHOOK_URL
+```
+
+URLを貼り付けてEnterを押します(画面には何も出ません)。そのあと、送ります。
+
+```sh
+go run ./cmd/slowwhen -notify
+```

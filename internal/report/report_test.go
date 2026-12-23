@@ -37,13 +37,13 @@ func TestText(t *testing.T) {
 未使用のElastic IP: 1件
 - 203.0.113.2 ap-northeast-1: 月 $3.65
 `
-	if got := r.Text(); got != want {
+	if got := r.Text(2000); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
 
 func TestTextNothingFound(t *testing.T) {
-	got := Report{Cost: daily}.Text()
+	got := Report{Cost: daily}.Text(2000)
 	if !strings.Contains(got, "無駄の目安: 見つかりませんでした\n") || strings.Contains(got, "⚠️") {
 		t.Errorf("got:\n%s", got)
 	}
@@ -57,7 +57,7 @@ func TestTextFailures(t *testing.T) {
 		{Cost, context.DeadlineExceeded},
 		{EBS, denied},
 		{ElasticIP, errors.New("dial tcp: connection refused")},
-	}}.Text()
+	}}.Text(2000)
 
 	for _, want := range []string{
 		"前日の費用: 取得できませんでした\n",
@@ -79,11 +79,35 @@ func TestTextFailures(t *testing.T) {
 func TestTextIncompleteMark(t *testing.T) {
 	items := []Item{{Kind: EBS, ID: "vol-1", MonthlyUSD: 1, PriceKnown: true}}
 	const mark = "※一部は未確認"
-	if got := (Report{Items: items, Failures: []Failure{{Cost, cost.ErrNoData}}}).Text(); strings.Contains(got, mark) {
+	if got := (Report{Items: items, Failures: []Failure{{Cost, cost.ErrNoData}}}).Text(2000); strings.Contains(got, mark) {
 		t.Errorf("got:\n%s", got)
 	}
-	if got := (Report{Items: items, Failures: []Failure{{ElasticIP, cost.ErrNoData}}}).Text(); !strings.Contains(got, mark) {
+	if got := (Report{Items: items, Failures: []Failure{{ElasticIP, cost.ErrNoData}}}).Text(2000); !strings.Contains(got, mark) {
 		t.Errorf("got:\n%s", got)
+	}
+}
+
+// 見つかった件数が多くても上限に収まり、大事な行が消えないこと。
+func TestTextLimit(t *testing.T) {
+	r := Report{Failures: []Failure{{Cost, context.DeadlineExceeded}}}
+	for i := range 300 {
+		for _, kind := range []Kind{EBS, ElasticIP} {
+			r.Items = append(r.Items, Item{
+				Kind: kind, ID: fmt.Sprintf("vol-%017d", i), Name: strings.Repeat("😀", 50),
+				Detail: "ap-northeast-1 gp3 100GiB 作成から120日", MonthlyUSD: 1, PriceKnown: true,
+			})
+		}
+	}
+	for _, limit := range []int{2000, 500, 200} {
+		got := r.Text(limit)
+		if n := length(got); n > limit {
+			t.Errorf("上限 %d に対して %d 文字", limit, n)
+		}
+		for _, want := range []string{"月 $600.00(600件)", "未接続のEBS: 300件", "未使用のElastic IP: 300件", "ほか", "- 前日の費用: 時間切れ"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("上限 %d で %q が消えた:\n%s", limit, want, got)
+			}
+		}
 	}
 }
 

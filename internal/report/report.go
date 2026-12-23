@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/aws/smithy-go"
 
@@ -46,8 +47,23 @@ type Failure struct {
 	Err  error
 }
 
+// 種類ごとに一覧へ載せる件数の上限です。
+const maxShown = 10
+
 // Text は、レポートを文章にします。
-func (r Report) Text() string {
+//
+// 通知先には文字数の上限があるので、limit に収まるまで一覧を短くします。
+// 費用、合計、失敗は、一覧が短くなっても必ず残します。
+func (r Report) Text(limit int) string {
+	for shown := maxShown; ; shown-- {
+		text := r.text(shown)
+		if shown == 0 || length(text) <= limit {
+			return text
+		}
+	}
+}
+
+func (r Report) text(shown int) string {
 	var b strings.Builder
 	b.WriteString("**AWS日次レポート**\n")
 	b.WriteString(r.costLine())
@@ -59,7 +75,11 @@ func (r Report) Text() string {
 			continue
 		}
 		fmt.Fprintf(&b, "\n%s: %d件\n", kind, len(items))
-		for _, it := range items {
+		for i, it := range items {
+			if i == shown {
+				fmt.Fprintf(&b, "- ほか%d件\n", len(items)-shown)
+				break
+			}
 			b.WriteString(it.line())
 		}
 	}
@@ -71,6 +91,12 @@ func (r Report) Text() string {
 		}
 	}
 	return b.String()
+}
+
+// length は、文字数を多めに数えます。
+// 絵文字などを2文字と数えるので、Discordの数え方がどちらでも上限を超えません。
+func length(s string) int {
+	return len(utf16.Encode([]rune(s)))
 }
 
 func (r Report) costLine() string {
