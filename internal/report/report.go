@@ -16,8 +16,8 @@ import (
 
 const maxCauses = 3
 
-// Write は結果を書き出す。
-func Write(w io.Writer, outs []compare.Outcome) error {
+// Write は結果を書き出す。slowOnly なら、遅化しておらず、伝えることもない値の行を省く。
+func Write(w io.Writer, outs []compare.Outcome, slowOnly bool) error {
 	width := 0
 	for _, o := range outs {
 		width = max(width, displayWidth(o.Label))
@@ -34,6 +34,8 @@ func Write(w io.Writer, outs []compare.Outcome) error {
 			unknown = append(unknown, o.Label)
 		case o.Unconfirmed:
 			unconfirmed = append(unconfirmed, o.Label)
+		case slowOnly:
+			continue
 		}
 		b.WriteString(o.Label + strings.Repeat(" ", width-displayWidth(o.Label)+2))
 		b.WriteString(line(o) + "\n")

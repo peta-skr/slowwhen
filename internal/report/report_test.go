@@ -48,10 +48,18 @@ func TestWrite(t *testing.T) {
 遅化と確定できなかった値が1件: 区分=13
 `
 	var b strings.Builder
-	if err := Write(&b, outs); err != nil {
+	if err := Write(&b, outs, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := "\n" + b.String(); got != want {
 		t.Errorf("出力:%s\n期待:%s", got, want)
+	}
+
+	b.Reset()
+	if err := Write(&b, outs, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.String(); strings.Contains(got, "区分=1 ") || strings.Contains(got, "区分=12") || !strings.Contains(got, "区分=11") || !strings.Contains(got, "区分=13") {
+		t.Errorf("slowOnly の出力:\n%s", got)
 	}
 }

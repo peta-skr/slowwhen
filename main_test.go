@@ -38,6 +38,15 @@ func Test_値の一覧を読む(t *testing.T) {
 			t.Errorf("--param %s = %s, %v; 期待は %s", in, format(got), err, want)
 		}
 	}
+	got, err := casesFromCSV(strings.NewReader("\ufeff区分,月\r\n4,12\r\n\"{1,4}\",\\N\r\n"))
+	if want := `区分=4,月=12:[4][12] 区分={1,4},月=\N:[{1,4}][NULL]`; err != nil || format(got) != want {
+		t.Errorf("CSV = %s, %v; 期待は %s", format(got), err, want)
+	}
+	for _, in := range []string{"", "区分\n", "区分,月\n1\n"} {
+		if _, err := casesFromCSV(strings.NewReader(in)); err == nil {
+			t.Errorf("CSV %q を受け付けた", in)
+		}
+	}
 }
 
 func Test_引数の誤りは接続する前に断る(t *testing.T) {
@@ -49,7 +58,7 @@ func Test_引数の誤りは接続する前に断る(t *testing.T) {
 	for want, args := range map[string][]string{
 		"--db と --sql":      {"--sql", sql},
 		"どちらか一方":            append([]string{"--target-db", "x"}, ok...),
-		"--param を":         ok[:6],
+		"--param か":         ok[:6],
 		"余分な引数":             append(ok[:8:8], "余り"),
 		"--runs は":          append([]string{"--runs", "3"}, ok...),
 		"--timeout は":       append([]string{"--timeout", "0s"}, ok...),

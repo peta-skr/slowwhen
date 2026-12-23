@@ -36,7 +36,7 @@ const usage = `PostgreSQLのSELECT文が、どの値のときだけ遅くなる�
 変更前後のSQLを比べる:
   slowwhen --db 接続先 --sql before.sql --target-sql after.sql --param 区分=1,2,3,4
 
-SQLの中では、値の入る場所を $1 と書く。
+SQLの中では、値の入る場所を $1, $2, ... と書く。
 終了コード: 0=遅化なし 1=遅化あり 2=エラー、または判定できない値がある
 
 `
@@ -65,6 +65,7 @@ type config struct {
 	cases          []compare.Case
 	runs           int
 	rule           judge.Rule
+	slowOnly       bool
 }
 
 func execute(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error) {
@@ -96,7 +97,7 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) (int,
 	if err != nil {
 		return exitError, err
 	}
-	if err := report.Write(stdout, outs); err != nil {
+	if err := report.Write(stdout, outs, cfg.slowOnly); err != nil {
 		return exitError, err
 	}
 	return exitCode(outs), nil
@@ -131,7 +132,7 @@ func open(ctx context.Context, db, sql string, cfg *config) (*pg.Query, error) {
 
 func parseArgs(args []string, stderr io.Writer) (*config, error) {
 	cfg := &config{}
-	var sqlPath, targetPath, param string
+	var sqlPath, targetPath, param, paramsFile string
 	fs := flag.NewFlagSet("slowwhen", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprint(stderr, usage); fs.PrintDefaults() }
@@ -140,10 +141,12 @@ func parseArgs(args []string, stderr io.Writer) (*config, error) {
 	fs.StringVar(&sqlPath, "sql", "", "SQLファイル。SQLを比べるときは変更前")
 	fs.StringVar(&targetPath, "target-sql", "", "変更後のSQLファイル")
 	fs.StringVar(&param, "param", "", "$1 に入れる値の一覧。`名前=値,値,...`")
+	fs.StringVar(&paramsFile, "params-file", "", "値の一覧のCSV。1行目が名前で、列の順に $1, $2, ... へ入れる")
 	fs.IntVar(&cfg.runs, "runs", 5, fmt.Sprintf("値ごとに片側を測る回数(%d〜%d)。遅化の疑いがあれば、さらに同じ回数を測る", judge.MinRuns, judge.MaxRuns))
 	fs.DurationVar(&cfg.rule.Timeout, "timeout", 30*time.Second, "SQLを1回の実行ごとに打ち切る時間")
 	fs.Float64Var(&cfg.rule.MinRatio, "min-ratio", 1.5, "遅化とみなす最小の倍率")
 	fs.DurationVar(&cfg.rule.MinDiff, "min-diff", 10*time.Millisecond, "遅化とみなす最小の差")
+	fs.BoolVar(&cfg.slowOnly, "slow-only", false, "遅化しなかった値の行を省く")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil, err
@@ -159,8 +162,8 @@ func parseArgs(args []string, stderr io.Writer) (*config, error) {
 		return nil, errors.New("--db と --sql を指定してください。使い方は slowwhen -h")
 	case (cfg.targetDB == "") == (targetPath == ""):
 		return nil, errors.New("比較先として --target-db か --target-sql のどちらか一方を指定してください")
-	case param == "":
-		return nil, errors.New("値の一覧として --param を指定してください")
+	case (param == "") == (paramsFile == ""):
+		return nil, errors.New("値の一覧として --param か --params-file のどちらか一方を指定してください")
 	case cfg.runs < judge.MinRuns || cfg.runs > judge.MaxRuns:
 		return nil, fmt.Errorf("--runs は%d〜%dで指定してください", judge.MinRuns, judge.MaxRuns)
 	case cfg.rule.Timeout < time.Millisecond:
@@ -183,8 +186,7 @@ func parseArgs(args []string, stderr io.Writer) (*config, error) {
 			return nil, err
 		}
 	}
-	cfg.cases, err = casesFromFlag(param)
-	return cfg, err
+	return cfg, cfg.setCases(param, paramsFile)
 }
 
 func readSQL(path string) (string, error) {
@@ -197,6 +199,22 @@ func readSQL(path string) (string, error) {
 		return "", fmt.Errorf("%s: %w", path, err)
 	}
 	return sql, nil
+}
+
+func (cfg *config) setCases(param, paramsFile string) (err error) {
+	if param != "" {
+		cfg.cases, err = casesFromFlag(param)
+		return err
+	}
+	f, err := os.Open(paramsFile)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if cfg.cases, err = casesFromCSV(f); err != nil {
+		return fmt.Errorf("%s: %w", paramsFile, err)
+	}
+	return nil
 }
 
 // casesFromFlag は「区分=1,2,3」を読む。値の区切りはCSVと同じで、カンマを含む値は "..." で囲む。
@@ -214,16 +232,40 @@ func casesFromFlag(s string) ([]compare.Case, error) {
 	}
 	var cases []compare.Case
 	for _, v := range records[0] {
-		cases = append(cases, newCase(name, v))
+		cases = append(cases, newCase([]string{name}, []string{v}))
+	}
+	return cases, nil
+}
+
+func casesFromCSV(r io.Reader) ([]compare.Case, error) {
+	records, err := csv.NewReader(r).ReadAll()
+	if err != nil {
+		return nil, fmt.Errorf("CSVを読めません: %w", err)
+	}
+	if len(records) < 2 {
+		return nil, errors.New("CSVには、1行目に名前、2行目以降に値が必要です")
+	}
+	names := records[0]
+	names[0] = strings.TrimPrefix(names[0], "\ufeff") // Excelが付ける印
+	var cases []compare.Case
+	for _, rec := range records[1:] {
+		cases = append(cases, newCase(names, rec))
 	}
 	return cases, nil
 }
 
 // newCase は値を文字列のまま渡す。型はPostgreSQLがSQLから決める。\N はNULLを表す。
-func newCase(name, value string) compare.Case {
-	c := compare.Case{Label: name + "=" + value, Args: [][]byte{[]byte(value)}}
-	if value == `\N` {
-		c.Args[0] = nil
+func newCase(names, values []string) compare.Case {
+	var c compare.Case
+	var labels []string
+	for i, v := range values {
+		labels = append(labels, names[i]+"="+v)
+		if v == `\N` {
+			c.Args = append(c.Args, nil)
+		} else {
+			c.Args = append(c.Args, []byte(v))
+		}
 	}
+	c.Label = strings.Join(labels, ",")
 	return c
 }
