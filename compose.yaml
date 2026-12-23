@@ -41,7 +41,8 @@ services:
     environment:
       SLOWWHEN_TEST_BASE_DB: postgres://postgres:demo@db-base/demo
       SLOWWHEN_TEST_TARGET_DB: postgres://postgres:demo@db-target/demo
-    command: ["go", "test", "-count=1", "./..."]
+    # -p 1: 時間を測るテストが、ほかのパッケージのテストに邪魔されないようにする
+    command: ["go", "test", "-count=1", "-p=1", "./..."]
     depends_on:
       db-base: { condition: service_healthy }
       db-target: { condition: service_healthy }
