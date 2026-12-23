@@ -1,0 +1,30 @@
+# デモ用のDB。比較元(db-base)と比較先(db-target)は同じ表とデータを持つ。
+# 違いは、最後の一括取り込みのあとに統計を取り直したかどうかだけ。
+x-postgres: &postgres
+  image: postgres:${PG_VERSION:-18}-bookworm
+  environment: &postgres-env
+    POSTGRES_PASSWORD: demo
+    POSTGRES_DB: demo
+  shm_size: 256mb # 並列ハッシュ結合が既定の64MBを超えることがある
+  healthcheck:
+    # 初期データの投入中はTCPで待ち受けないので、-h を付けると投入完了まで待てる
+    test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "demo"]
+    interval: 1s
+    timeout: 3s
+    retries: 120
+
+services:
+  db-base:
+    <<: *postgres
+    volumes:
+      - ./demo/initdb/01_schema.sql:/docker-entrypoint-initdb.d/01.sql:ro
+      - ./demo/initdb/02_load.sql:/docker-entrypoint-initdb.d/02.sql:ro
+      - ./demo/initdb/03_load_large_accounts.sql:/docker-entrypoint-initdb.d/03.sql:ro
+      - ./demo/initdb/04_analyze.sql:/docker-entrypoint-initdb.d/04.sql:ro
+
+  db-target:
+    <<: *postgres
+    volumes:
+      - ./demo/initdb/01_schema.sql:/docker-entrypoint-initdb.d/01.sql:ro
+      - ./demo/initdb/02_load.sql:/docker-entrypoint-initdb.d/02.sql:ro
+      - ./demo/initdb/03_load_large_accounts.sql:/docker-entrypoint-initdb.d/03.sql:ro
