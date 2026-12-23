@@ -107,16 +107,19 @@ func wantContains(t *testing.T, out string, wants ...string) {
 }
 
 // 合格条件1: 特定の値だけ遅くなる例で、その値だけを報告する
+// 合格条件3: 見積りが大きく外れた箇所を示す
 func Test_特定の値だけ遅い_変更前後のSQL(t *testing.T) {
 	base, _ := testDBs(t)
 	r := slowwhen(t, "--db", base, "--sql", beforeSQL, "--target-sql", afterSQL, "--param", "区分=1,2,3,4,5")
 	wantOnlySlow(t, r, "区分=4")
+	wantContains(t, r.stdout, "原因候補: 顧客と注文の結合", "実際 48,000行")
 }
 
 func Test_特定の値だけ遅い_2つのDB(t *testing.T) {
 	base, target := testDBs(t)
 	r := slowwhen(t, "--db", base, "--target-db", target, "--sql", beforeSQL, "--param", "区分=1,2,3,4,5")
 	wantOnlySlow(t, r, "区分=4")
+	wantContains(t, r.stdout, "原因候補: 注文の読み取り", "見積り 1行 / 実際 48,000行")
 }
 
 // 合格条件2: 変化がないSQLを、実行時間のばらつきだけで遅化と判定しない
