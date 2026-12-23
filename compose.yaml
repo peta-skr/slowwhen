@@ -1,3 +1,4 @@
+# デモ:   docker compose run --rm demo
 # テスト: docker compose run --rm test
 # 片付け: docker compose --profile "*" down -v
 #
@@ -31,6 +32,17 @@ services:
       - ./demo/initdb/01_schema.sql:/docker-entrypoint-initdb.d/01.sql:ro
       - ./demo/initdb/02_load.sql:/docker-entrypoint-initdb.d/02.sql:ro
       - ./demo/initdb/03_load_large_accounts.sql:/docker-entrypoint-initdb.d/03.sql:ro
+
+  demo:
+    build: .
+    pull_policy: build # コードを変えたら、次のデモに反映する
+    profiles: [demo]
+    entrypoint: ["/bin/sh", "/demo/run.sh"]
+    volumes:
+      - ./demo:/demo:ro
+    depends_on:
+      db-base: { condition: service_healthy }
+      db-target: { condition: service_healthy }
 
   test:
     image: golang:1.27-bookworm
