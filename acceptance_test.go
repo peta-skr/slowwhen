@@ -76,6 +76,27 @@ func queryDB(t *testing.T, db, sql string) string {
 	return *v
 }
 
+var slowLine = regexp.MustCompile(`(?m)^(\S+).*← 遅化`)
+
+// slowLabels は「← 遅化」と報告された値を返す。
+func slowLabels(out string) []string {
+	var labels []string
+	for _, m := range slowLine.FindAllStringSubmatch(out, -1) {
+		labels = append(labels, m[1])
+	}
+	return labels
+}
+
+func wantOnlySlow(t *testing.T, r result, want string) {
+	t.Helper()
+	if got := slowLabels(r.stdout); len(got) != 1 || got[0] != want {
+		t.Errorf("遅化と報告された値 = %v, 期待は %s だけ", got, want)
+	}
+	if r.code != 1 {
+		t.Errorf("終了コード = %d, 期待は 1(遅化あり)", r.code)
+	}
+}
+
 func wantContains(t *testing.T, out string, wants ...string) {
 	t.Helper()
 	for _, w := range wants {
@@ -85,18 +106,49 @@ func wantContains(t *testing.T, out string, wants ...string) {
 	}
 }
 
-// 値ごとに、比較元と比較先の時間を並べる
-func Test_値ごとの時間を並べる(t *testing.T) {
+// 合格条件1: 特定の値だけ遅くなる例で、その値だけを報告する
+func Test_特定の値だけ遅い_変更前後のSQL(t *testing.T) {
+	base, _ := testDBs(t)
+	r := slowwhen(t, "--db", base, "--sql", beforeSQL, "--target-sql", afterSQL, "--param", "区分=1,2,3,4,5")
+	wantOnlySlow(t, r, "区分=4")
+}
+
+func Test_特定の値だけ遅い_2つのDB(t *testing.T) {
 	base, target := testDBs(t)
-	for _, args := range [][]string{
-		{"--db", base, "--sql", beforeSQL, "--target-sql", afterSQL, "--param", "区分=1,4"},
-		{"--db", base, "--target-db", target, "--sql", beforeSQL, "--param", "区分=1,4"},
+	r := slowwhen(t, "--db", base, "--target-db", target, "--sql", beforeSQL, "--param", "区分=1,2,3,4,5")
+	wantOnlySlow(t, r, "区分=4")
+}
+
+// 合格条件2: 変化がないSQLを、実行時間のばらつきだけで遅化と判定しない
+func Test_変化がなければ遅化と判定しない(t *testing.T) {
+	base, _ := testDBs(t)
+	same := sqlFile(t, "-- 注釈だけの変更\n"+readFile(t, beforeSQL))
+	// 実行時間が 0〜40ミリ秒 の間でランダムに揺れるSQL。中央値だけなら簡単に1.5倍を超える。
+	noisy := sqlFile(t, "SELECT pg_sleep(random() * 0.04), $1::int")
+	noisy2 := sqlFile(t, "SELECT pg_sleep(random() * 0.04), $1::int -- 注釈だけの変更")
+	for name, args := range map[string][]string{
+		"同じ内容のSQL":    {"--db", base, "--sql", beforeSQL, "--target-sql", same, "--param", "区分=1,2,3,4,5"},
+		"ばらつきの大きいSQL": {"--db", base, "--sql", noisy, "--target-sql", noisy2, "--param", "値=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20"},
 	} {
-		r := slowwhen(t, args...)
-		if want := regexp.MustCompile(`\A区分=1  \d+\.\d{3}秒 → \d+\.\d{3}秒\n区分=4  \d+\.\d{3}秒 → \d+\.\d{3}秒\n\z`); r.code != 0 || !want.MatchString(r.stdout) {
-			t.Errorf("終了コード = %d, 期待は 0 と %s", r.code, want)
-		}
+		t.Run(name, func(t *testing.T) {
+			r := slowwhen(t, args...)
+			if got := slowLabels(r.stdout); len(got) != 0 {
+				t.Errorf("変化がないのに遅化と報告した: %v", got)
+			}
+			if r.code != 0 {
+				t.Errorf("終了コード = %d, 期待は 0(遅化なし)", r.code)
+			}
+		})
 	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 // 合格条件4: SELECTだけを受け付け、読み取り専用で実行する
@@ -159,10 +211,8 @@ func Test_時間がかかりすぎるSQLは打ち切る(t *testing.T) {
 	if d := time.Since(start); d > 20*time.Second {
 		t.Errorf("全体で %s かかった", d)
 	}
-	if r.code != 0 {
-		t.Errorf("終了コード = %d, 期待は 0", r.code)
-	}
-	wantContains(t, r.stdout, "区分=3  0.0", "区分=4  0.0", "秒 → 打ち切り")
+	wantOnlySlow(t, r, "区分=4")
+	wantContains(t, r.stdout, "打ち切り")
 	wantNotRunning(t, base, "打ち切りテスト")
 }
 
@@ -223,9 +273,9 @@ func Test_最初の値がエラーでも残りの値を調べる(t *testing.T) {
 	sql := sqlFile(t, "SELECT count(*) FROM pg_class WHERE oid = $1::regclass")
 	r := slowwhen(t, "--db", base, "--target-db", base, "--sql", sql, "--param", "表=存在しない表,顧客,注文")
 	if r.code != 2 {
-		t.Errorf("終了コード = %d, 期待は 2(実行できない値がある)", r.code)
+		t.Errorf("終了コード = %d, 期待は 2(判定できない値がある)", r.code)
 	}
-	wantContains(t, r.stdout, "表=存在しない表  実行エラー: 比較元: ", "表=顧客  0.0", "表=注文  0.0")
+	wantContains(t, r.stdout, "3件中0件が遅化", "判定できなかった値が1件: 表=存在しない表")
 }
 
 // アドバイザリロックはロールバックしても残る。放さないと、もう一方の接続が待たされて打ち切られる。
@@ -234,6 +284,6 @@ func Test_アドバイザリロックを残さない(t *testing.T) {
 	sql := sqlFile(t, "SELECT pg_advisory_lock(20240601), $1::int")
 	r := slowwhen(t, "--db", base, "--target-db", base, "--sql", sql, "--param", "n=1", "--timeout", "2s")
 	if r.code != 0 || strings.Contains(r.stdout, "打ち切り") {
-		t.Errorf("終了コード = %d, 期待は 0", r.code)
+		t.Errorf("終了コード = %d, 期待は 0(遅化なし)", r.code)
 	}
 }
