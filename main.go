@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/peta-skr/slowwhen/internal/compare"
@@ -41,14 +42,17 @@ SQLの中では、値の入る場所を $1, $2, ... と書く。
 `
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	code, err := execute(ctx, args, stdout, stderr)
-	if err != nil {
+	switch {
+	case ctx.Err() != nil:
+		fmt.Fprintln(stderr, "中断しました")
+	case err != nil:
 		fmt.Fprintln(stderr, "エラー:", err)
 	}
 	return code

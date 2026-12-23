@@ -217,10 +217,33 @@ func Test_時間がかかりすぎるSQLは打ち切る(t *testing.T) {
 	}
 	wantOnlySlow(t, r, "区分=4")
 	wantContains(t, r.stdout, "打ち切り")
-	if n := queryDB(t, base, `SELECT count(*)::text FROM pg_stat_activity
-		WHERE state = 'active' AND query LIKE '%打ち切りテスト%' AND pid <> pg_backend_pid()`); n != "0" {
-		t.Errorf("打ち切ったはずのSQLが %s 件サーバーに残っている", n)
+	wantNotRunning(t, base, "打ち切りテスト")
+}
+
+func wantNotRunning(t *testing.T, db, comment string) {
+	t.Helper()
+	if n := queryDB(t, db, `SELECT count(*)::text FROM pg_stat_activity
+		WHERE state = 'active' AND query LIKE '%`+comment+`%' AND pid <> pg_backend_pid()`); n != "0" {
+		t.Errorf("止めたはずのSQLが %s 件サーバーに残っている", n)
 	}
+}
+
+// Ctrl-Cで中断したとき、接続が切れるだけでSQLがサーバーに残ると、負荷をかけ続けてしまう。
+func Test_中断するとサーバーのSQLも止まる(t *testing.T) {
+	base, _ := testDBs(t)
+	stuck := sqlFile(t, "SELECT pg_sleep(600), $1::int /* 中断テスト */")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var out, errOut bytes.Buffer
+	start := time.Now()
+	code := run(ctx, []string{"--db", base, "--sql", stuck, "--target-sql", stuck, "--param", "n=1"}, &out, &errOut)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("中断してから終わるまでに時間がかかりすぎる: %s", d)
+	}
+	if code != 2 || !strings.Contains(errOut.String(), "中断しました") {
+		t.Errorf("終了コード %d, %s", code, errOut.String())
+	}
+	wantNotRunning(t, base, "中断テスト")
 }
 
 // 打ち切ると実際の行数が取れない。それでも原因の候補は示す。

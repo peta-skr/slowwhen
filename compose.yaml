@@ -1,3 +1,7 @@
+# デモ:   docker compose run --rm demo
+# テスト: docker compose run --rm test
+# 片付け: docker compose --profile "*" down -v
+#
 # デモ用のDB。比較元(db-base)と比較先(db-target)は同じ表とデータを持つ。
 # 違いは、最後の一括取り込みのあとに統計を取り直したかどうかだけ。
 x-postgres: &postgres
@@ -29,7 +33,16 @@ services:
       - ./demo/initdb/02_load.sql:/docker-entrypoint-initdb.d/02.sql:ro
       - ./demo/initdb/03_load_large_accounts.sql:/docker-entrypoint-initdb.d/03.sql:ro
 
-  # 合格条件のテスト: docker compose run --rm test
+  demo:
+    build: .
+    profiles: [demo]
+    entrypoint: ["/bin/sh", "/demo/run.sh"]
+    volumes:
+      - ./demo:/demo:ro
+    depends_on:
+      db-base: { condition: service_healthy }
+      db-target: { condition: service_healthy }
+
   test:
     image: golang:1.27-bookworm
     profiles: [test]

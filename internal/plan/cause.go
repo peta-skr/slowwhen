@@ -255,8 +255,8 @@ func borrowActuals(base, target *Node, sameSQL bool) {
 		if b == nil || !b.rows.known || b.rows.early || b.rows.rescan {
 			continue
 		}
-		// SQLが違うと、途中の絞り込みも違う。比べられるのは全部の表を結合した結果だけ。
-		if !sameSQL && (t.kind() != join || t.key() != whole) {
+		// SQLが違うと、途中の絞り込みも違う。比べられるのは、全部の表を読み終えた結果だけ。
+		if !sameSQL && t.key() != whole {
 			continue
 		}
 		t.rows.act, t.rows.loops, t.rows.known, t.rows.fromBase = b.rows.act, b.rows.loops, true, true

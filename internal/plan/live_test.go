@@ -6,6 +6,7 @@ package plan_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"slices"
@@ -109,7 +110,12 @@ func Test_本物の計画で原因の候補を挙げる(t *testing.T) {
 			empty, _ := plan.Parse([]byte(`[{"Plan": {"Node Type": "Result"}}]`))
 			var got []string
 			for _, cause := range plan.Causes(empty, p, true) {
-				got = append(got, fmt.Sprintf("%s %.0f", cause.Where, cause.Actual))
+				// PostgreSQL 17までは1プロセスあたりの行数が整数に丸められ、合計が数行ずれる
+				actual := cause.Actual
+				if actual >= 100 {
+					actual = math.Round(actual/10) * 10
+				}
+				got = append(got, fmt.Sprintf("%s %.0f", cause.Where, actual))
 			}
 			slices.Sort(got)
 			if !slices.Equal(got, c.want) {
