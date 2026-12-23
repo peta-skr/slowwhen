@@ -20,6 +20,13 @@ type Volume struct {
 	Type      string // gp3 など
 	SizeGiB   int
 	CreatedAt time.Time
+
+	// ここから下は、料金の計算に使う。
+	IOPS            int
+	ThroughputMiBps int
+	Zone            string // アベイラビリティゾーン
+	MultiAZ         bool
+	OnOutpost       bool
 }
 
 // UnattachedVolumes は、region にある未接続のEBSを返します。
@@ -50,6 +57,12 @@ func UnattachedVolumes(ctx context.Context, client ec2.DescribeVolumesAPIClient,
 				Type:      string(v.VolumeType),
 				SizeGiB:   int(aws.ToInt32(v.Size)),
 				CreatedAt: aws.ToTime(v.CreateTime),
+
+				IOPS:            int(aws.ToInt32(v.Iops)),
+				ThroughputMiBps: int(aws.ToInt32(v.Throughput)),
+				Zone:            aws.ToString(v.AvailabilityZone),
+				MultiAZ:         v.MultiAvailabilityZoneConfiguration != nil,
+				OnOutpost:       v.OutpostArn != nil,
 			})
 		}
 	}

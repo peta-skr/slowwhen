@@ -36,6 +36,10 @@ func TestUnattachedVolumes(t *testing.T) {
 				VolumeType: types.VolumeTypeGp3,
 				Size:       aws.Int32(100),
 				CreateTime: &created,
+				Iops:       aws.Int32(4000),
+				Throughput: aws.Int32(250),
+
+				AvailabilityZone: aws.String("ap-northeast-1a"),
 				Tags: []types.Tag{
 					{Key: aws.String("env"), Value: aws.String("dev")},
 					{Key: aws.String("Name"), Value: aws.String("old-db")},
@@ -43,7 +47,11 @@ func TestUnattachedVolumes(t *testing.T) {
 			}},
 			NextToken: aws.String("next"),
 		},
-		{Volumes: []types.Volume{{VolumeId: aws.String("vol-2"), VolumeType: types.VolumeTypeGp2, Size: aws.Int32(8)}}},
+		{Volumes: []types.Volume{{
+			VolumeId: aws.String("vol-2"), VolumeType: types.VolumeTypeGp2, Size: aws.Int32(8),
+			OutpostArn:                         aws.String("arn:aws:outposts:..."),
+			MultiAvailabilityZoneConfiguration: &types.MultiAvailabilityZoneVolumeConfiguration{},
+		}}},
 	}}
 
 	got, err := UnattachedVolumes(t.Context(), fake, "ap-northeast-1")
@@ -52,8 +60,9 @@ func TestUnattachedVolumes(t *testing.T) {
 	}
 
 	want := []Volume{
-		{ID: "vol-1", Name: "old-db", Region: "ap-northeast-1", Type: "gp3", SizeGiB: 100, CreatedAt: created},
-		{ID: "vol-2", Region: "ap-northeast-1", Type: "gp2", SizeGiB: 8},
+		{ID: "vol-1", Name: "old-db", Region: "ap-northeast-1", Type: "gp3", SizeGiB: 100, CreatedAt: created,
+			IOPS: 4000, ThroughputMiBps: 250, Zone: "ap-northeast-1a"},
+		{ID: "vol-2", Region: "ap-northeast-1", Type: "gp2", SizeGiB: 8, MultiAZ: true, OnOutpost: true},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
