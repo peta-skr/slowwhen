@@ -1,4 +1,4 @@
-// slowwhen は、AWSの消し忘れを探して表示するコマンドです。
+// slowwhen は、AWSの前日の費用と消し忘れを表示するコマンドです。
 package main
 
 import (
@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/costexplorer"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 
-	"github.com/peta-skr/slowwhen/internal/price"
-	"github.com/peta-skr/slowwhen/internal/scan"
+	"github.com/peta-skr/slowwhen/internal/app"
 )
 
 func main() {
@@ -34,38 +34,13 @@ func run(ctx context.Context, region string) error {
 	if err != nil {
 		return fmt.Errorf("AWSの設定を読めません: %w", err)
 	}
-	client := ec2.NewFromConfig(cfg)
 
-	volumes, err := scan.UnattachedVolumes(ctx, client, region)
-	if err != nil {
-		return err
-	}
-	addresses, err := scan.UnusedAddresses(ctx, client, region)
-	if err != nil {
-		return err
-	}
+	r := app.Collect(ctx, ec2.NewFromConfig(cfg), costexplorer.NewFromConfig(cfg), region, time.Now())
+	fmt.Print(r.Text())
 
-	total := 0.0
-	fmt.Printf("未接続のEBS(%s): %d件\n", region, len(volumes))
-	for _, v := range volumes {
-		usd, ok := price.Volume(v)
-		total += usd
-		days := int(time.Since(v.CreatedAt).Hours() / 24)
-		fmt.Printf("- %s %q %s %dGiB 作成から%d日: %s\n", v.ID, v.Name, v.Type, v.SizeGiB, days, monthly(usd, ok))
+	// レポートには理由の種類だけが載る。原因を調べられるよう、詳しい内容は別に出す。
+	for _, f := range r.Failures {
+		fmt.Fprintf(os.Stderr, "詳細: %s: %v\n", f.Kind, f.Err)
 	}
-	fmt.Printf("未使用のElastic IP(%s): %d件\n", region, len(addresses))
-	for _, a := range addresses {
-		usd, ok := price.Address(a)
-		total += usd
-		fmt.Printf("- %s %q: %s\n", a.PublicIP, a.Name, monthly(usd, ok))
-	}
-	fmt.Printf("合計の目安(月額不明は除く): 月 $%.2f\n", total)
 	return nil
-}
-
-func monthly(usd float64, ok bool) string {
-	if !ok {
-		return "月額不明"
-	}
-	return fmt.Sprintf("月 $%.2f", usd)
 }

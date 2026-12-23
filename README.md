@@ -33,3 +33,7 @@ Goで作り、AWS Lambdaで動かします。個人が自分のアカウント�
 | 別のリージョンを調べる | `go run ./cmd/slowwhen -region us-east-1` |
 
 実行には、AWSの認証情報(`aws configure` や `aws sso login` で設定したもの)が必要です。
+
+**1回実行するごとに0.01ドルかかります。** 費用を取得するAPI(Cost Explorer)が有料のためです。
+初めて使うときは、AWSのコンソールでCost Explorerを一度開いて有効にしてください。使えるまで約1日かかります。
+IAMユーザーで開けないときは、ルートユーザーでサインインして開きます。
