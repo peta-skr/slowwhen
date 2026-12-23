@@ -32,6 +32,6 @@ git diff origin/part1-reproduce origin/part2-run-safely   # 足した分だけ�
 
 **part4。** `internal/plan/cause.go` の `find` が中心。計画を下からたどり、下のノードで挙げた分を差し引く。
 
-**part5。** `internal/plan/live_test.go` に足した例のほとんどは、part4の方法では間違える計画。`git diff origin/part4-cause origin/part5-precise-cause -- internal/plan` で、例と直し方を見比べる。
+**part5。** `internal/plan/live_test.go` に足した例の多くは、part4の方法では間違える計画。`git diff origin/part4-cause origin/part5-precise-cause -- internal/plan` で、例と直し方を見比べる。
 
 **part6。** `demo/run.sh` と `demo/check.sh` を読むと、使い方と確かめ方が分かる。
