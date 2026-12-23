@@ -107,16 +107,28 @@ func writeDetail(b *strings.Builder, o compare.Outcome) {
 	switch {
 	case len(o.Causes) > 0:
 	case o.NoActuals:
-		b.WriteString("  比較先を最後まで実行できず、原因の候補を示せない\n")
-	default:
+		b.WriteString("  原因の候補は見つからない(比較先を最後まで実行できず、比較元の実測で補える範囲だけを調べた)\n")
+	case len(o.Changes) > 0:
 		b.WriteString("  見積りが大きく外れた箇所はない\n")
+	default:
+		b.WriteString("  見積りが大きく外れた箇所はなく、結合と読み取りの方法も同じ\n")
+	}
+	for _, c := range o.Changes {
+		fmt.Fprintf(b, "  計画の変化: %s\n", c)
 	}
 }
 
 func estimate(c plan.Cause) string {
-	s := fmt.Sprintf("見積り %s行 / 実際 %s行", count(c.Estimated), count(c.Actual))
+	actual := "実際"
+	if c.FromBase {
+		actual = "比較元での実際"
+	}
+	s := fmt.Sprintf("見積り %s行 / %s %s行", count(c.Estimated), actual, count(c.Actual))
 	if c.Loops >= 2 {
 		s += fmt.Sprintf(" (1回あたり。%s回実行)", count(c.Loops))
+	}
+	if c.AlsoBase {
+		s += " ※比較元にも同じずれがある"
 	}
 	return s
 }

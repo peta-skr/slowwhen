@@ -11,18 +11,23 @@ import (
 
 // Node は実行計画の1つのノード。EXPLAIN (VERBOSE, FORMAT JSON) の項目を写す。
 type Node struct {
-	Type         string   `json:"Node Type"`
-	Relationship string   `json:"Parent Relationship"`
-	JoinType     string   `json:"Join Type"`
-	Strategy     string   `json:"Strategy"`
-	InnerUnique  bool     `json:"Inner Unique"`
-	Relation     string   `json:"Relation Name"`
-	Alias        string   `json:"Alias"`
-	CTE          string   `json:"CTE Name"`
-	Function     string   `json:"Function Name"`
-	PlanRows     float64  `json:"Plan Rows"`
-	ActualRows   *float64 `json:"Actual Rows"` // 1回あたりの平均。PostgreSQL 18からは小数
-	ActualLoops  float64  `json:"Actual Loops"`
+	Type           string   `json:"Node Type"`
+	Relationship   string   `json:"Parent Relationship"`
+	SubplanName    string   `json:"Subplan Name"`
+	JoinType       string   `json:"Join Type"`
+	Strategy       string   `json:"Strategy"`
+	PartialMode    string   `json:"Partial Mode"`
+	ParallelAware  bool     `json:"Parallel Aware"`
+	WorkersPlanned int      `json:"Workers Planned"`
+	InnerUnique    bool     `json:"Inner Unique"`
+	Relation       string   `json:"Relation Name"`
+	Alias          string   `json:"Alias"`
+	CTE            string   `json:"CTE Name"`
+	Function       string   `json:"Function Name"`
+	Index          string   `json:"Index Name"`
+	PlanRows       float64  `json:"Plan Rows"`
+	ActualRows     *float64 `json:"Actual Rows"` // 1回あたりの平均。PostgreSQL 18からは小数
+	ActualLoops    float64  `json:"Actual Loops"`
 
 	IndexCond    string `json:"Index Cond"`
 	RecheckCond  string `json:"Recheck Cond"`
@@ -33,6 +38,7 @@ type Node struct {
 	JoinFilter   string `json:"Join Filter"`
 	CacheKey     string `json:"Cache Key"`
 	FunctionCall string `json:"Function Call"`
+	RunCondition string `json:"Run Condition"` // 満たさなくなったら読むのをやめる
 
 	Plans []*Node `json:"Plans"`
 
@@ -50,6 +56,9 @@ func Parse(explainJSON []byte) (*Node, error) {
 	}
 	return out[0].Plan, nil
 }
+
+// Measured は、実行して行数を測った計画かどうかを返す。
+func (n *Node) Measured() bool { return n.ActualRows != nil }
 
 // Writes は、計画に書き込みか行ロックが含まれるかを返す。
 func (n *Node) Writes() bool {
@@ -79,6 +88,7 @@ const (
 	join                  // 結合
 	aggregate             // グループ化や重複除去
 	expand                // unnestなど、SELECT句で行を増やす関数
+	appended              // パーティションやUNION ALLの連結
 )
 
 func (n *Node) kind() kind {
@@ -86,7 +96,15 @@ func (n *Node) kind() kind {
 	case "Nested Loop", "Hash Join", "Merge Join":
 		return join
 	case "Aggregate", "Group", "Unique", "SetOp":
+		if n.PartialMode == "Partial" || n.rows.perProcess {
+			return other // 途中の集計。グループ数はプロセスやパーティションごとに重複する
+		}
 		return aggregate
+	case "Append", "Merge Append":
+		if slices.ContainsFunc(n.inputs(), (*Node).partialAggregate) {
+			return other // 途中の集計を連結しただけで、表の読み取りではない
+		}
+		return appended
 	case "ProjectSet":
 		return expand
 	case "Bitmap Index Scan": // 親の Bitmap Heap Scan と合わせて1つの読み取り
@@ -96,6 +114,14 @@ func (n *Node) kind() kind {
 		return scan
 	}
 	return other
+}
+
+// partialAggregate は、途中の集計か、それを並べ替えただけのノードかを返す。
+func (n *Node) partialAggregate() bool {
+	if n.Type == "Sort" && len(n.Plans) == 1 {
+		return n.Plans[0].partialAggregate()
+	}
+	return n.PartialMode == "Partial"
 }
 
 // source は、このノードが直接読む表などの名前を返す。
@@ -122,6 +148,21 @@ func (n *Node) leaves() []*Node {
 		ls = append(ls, c.leaves()...)
 	}
 	return ls
+}
+
+// key は、読んでいる表の組み合わせ。結合の順番や方法が違う計画どうしの照合に使う。
+// withAlias なら別名も含め、同じ表を複数回読むときに区別する。別名が同じと言えるのは、同じSQLのときだけ。
+func (n *Node) key(withAlias bool) string {
+	var names []string
+	for _, l := range n.leaves() {
+		name := l.source()
+		if withAlias {
+			name += "\x01" + l.Alias
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return strings.Join(names, "\x00")
 }
 
 // aliases は、このノードの下で定義される別名を返す。別名は1つの計画の中で重ならない。

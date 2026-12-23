@@ -37,7 +37,11 @@ func (q *fake) Run(_ context.Context, args [][]byte) (time.Duration, int64, erro
 }
 
 func (q *fake) Explain(_ context.Context, args [][]byte, analyze bool) (*plan.Node, error) {
-	*q.log = append(*q.log, q.name+string(args[0])+"の計画(実測)")
+	s := q.name + string(args[0]) + "の計画"
+	if analyze {
+		s += "(実測)"
+	}
+	*q.log = append(*q.log, s)
 	return &plan.Node{Type: "Result"}, nil
 }
 
@@ -74,7 +78,7 @@ func TestRun_値を順に回り_測る順番を入れ替え_疑わしい値だ�
 	want := "元1 先1 元2 先2 " + // 準備
 		"先1 元1 先2 元2 元1 先1 元2 先2 先1 元1 先2 元2 元1 先1 元2 先2 先1 元1 先2 元2 " +
 		"元2 先2 先2 元2 元2 先2 先2 元2 元2 先2 先2 元2 " + // 2だけ測り直す
-		"先2の計画(実測)"
+		"元2の計画(実測) 先2の計画(実測)"
 	if got := strings.Join(log, " "); got != want {
 		t.Errorf("実行順 = %s\n期待   = %s", got, want)
 	}
@@ -106,8 +110,8 @@ func TestRun_打ち切った側はくり返さない(t *testing.T) {
 	if n != 4 { // 準備と1回目を、測り直しでももう一度
 		t.Errorf("時間切れを%d回待った。期待は4回", n)
 	}
-	if !outs[0].NoActuals || strings.Contains(strings.Join(log, " "), "計画") {
-		t.Errorf("打ち切った側の計画を実行して取ろうとした: %v", log)
+	if last := log[len(log)-1]; last != "先1の計画" {
+		t.Errorf("打ち切った側の計画を実行して取ろうとした: %s", last)
 	}
 }
 

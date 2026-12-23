@@ -29,7 +29,8 @@ type Case struct {
 // Options は計測のしかた。
 type Options struct {
 	Rule     judge.Rule
-	Runs     int // 1ラウンドで片側を測る回数
+	Runs     int  // 1ラウンドで片側を測る回数
+	SameSQL  bool // 両者が同じSQL(2つのDBの比較)
 	Progress func(string)
 }
 
@@ -49,6 +50,7 @@ type Outcome struct {
 
 	// 以下は Verdict が Slow のときだけ入る
 	Causes    []plan.Cause
+	Changes   []string
 	NoActuals bool  // 比較先を最後まで実行できず、行数の実測がない
 	PlanErr   error // 実行計画を取れなかった
 }
@@ -211,24 +213,32 @@ func (m *measurer) pair(ctx context.Context, c *measurement, i int) error {
 	return nil
 }
 
-// explain は、遅化した値の比較先の実行計画を取り、原因の候補を求める。
+// explain は、遅化した値の実行計画を両側で取り、原因の候補を求める。
 func (m *measurer) explain(ctx context.Context, c *measurement, o *Outcome) error {
-	if !c.target.finished {
-		o.NoActuals = true
-		return nil
+	get := func(q Query, t track) (*plan.Node, error) {
+		if t.finished {
+			p, err := q.Explain(ctx, c.Args, true)
+			if !errors.Is(err, pg.ErrTimeout) {
+				return p, err
+			}
+		}
+		return q.Explain(ctx, c.Args, false) // 実行しきれないので、見積りだけを取る
 	}
-	target, err := m.target.Explain(ctx, c.Args, true)
+	base, err := get(m.base, c.base)
+	var target *plan.Node
+	if err == nil {
+		target, err = get(m.target, c.target)
+	}
 	var fatal *pg.FatalError
 	if errors.As(err, &fatal) {
 		return fmt.Errorf("%s: %w", c.Label, err)
 	}
-	switch {
-	case errors.Is(err, pg.ErrTimeout):
-		o.NoActuals = true
-	case err != nil:
+	if err != nil {
 		o.PlanErr = err
-	default:
-		o.Causes = plan.Causes(target)
+		return nil
 	}
+	o.NoActuals = !target.Measured()
+	o.Causes = plan.Causes(base, target, m.opt.SameSQL)
+	o.Changes = plan.Changes(base, target)
 	return nil
 }

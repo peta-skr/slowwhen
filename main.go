@@ -90,6 +90,7 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) (int,
 	outs, err := compare.Run(ctx, base, target, cfg.cases, compare.Options{
 		Rule:     cfg.rule,
 		Runs:     cfg.runs,
+		SameSQL:  cfg.sql == cfg.targetSQL,
 		Progress: func(s string) { fmt.Fprintln(stderr, s) },
 	})
 	if err != nil {
