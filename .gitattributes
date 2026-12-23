@@ -1,0 +1,2 @@
+# Windowsで取り出しても、bashで実行できるようにする
+*.sh text eol=lf
