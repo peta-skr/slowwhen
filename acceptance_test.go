@@ -8,10 +8,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -268,6 +270,33 @@ func Test_中断するとサーバーのSQLも止まる(t *testing.T) {
 		t.Errorf("終了コード %d, %s", code, errOut.String())
 	}
 	wantNotRunning(t, base, "中断テスト")
+}
+
+// between は、区分=4が比較元では終わり、比較先では終わらない時間を、動かす機械の速さに合わせて決める。
+func between(t *testing.T, base, target string) time.Duration {
+	t.Helper()
+	sql := "SELECT count(*)::text FROM (" + strings.ReplaceAll(readFile(t, beforeSQL), "$1", "4") + ") x"
+	typical := func(db string) float64 {
+		var ts []float64
+		for i := range 4 {
+			start := time.Now()
+			queryDB(t, db, sql)
+			if i > 0 { // 1回目はキャッシュを温めるため
+				ts = append(ts, float64(time.Since(start)))
+			}
+		}
+		slices.Sort(ts)
+		return ts[1]
+	}
+	return time.Duration(math.Sqrt(typical(base) * typical(target))).Round(time.Millisecond)
+}
+
+// 打ち切ると実際の行数が取れない。それでも原因の候補は示す。
+func Test_打ち切った値でも原因候補を示す(t *testing.T) {
+	base, target := testDBs(t)
+	r := slowwhen(t, "--db", base, "--target-db", target, "--sql", beforeSQL, "--param", "区分=4", "--timeout", between(t, base, target).String())
+	wantOnlySlow(t, r, "区分=4")
+	wantContains(t, r.stdout, "打ち切り", "原因候補: ", "見積り 1行 / 比較元での実際 48,000行")
 }
 
 // 値によってはエラーになるSQLでも、ほかの値は調べ終える。
