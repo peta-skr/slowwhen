@@ -82,19 +82,20 @@ type Query struct {
 	SQL    string
 }
 
-// Run は結果を最後まで読み捨て、かかった時間を返す。
+// Run は結果を最後まで読み捨て、かかった時間と行数を返す。
 // 時間切れなら ErrTimeout を返す。
-func (q *Query) Run(ctx context.Context, args [][]byte) (elapsed time.Duration, err error) {
+func (q *Query) Run(ctx context.Context, args [][]byte) (elapsed time.Duration, rows int64, err error) {
 	err = q.Client.readOnly(ctx, func(ctx context.Context) error {
 		start := time.Now()
 		r := q.Client.conn.ExecParams(ctx, q.SQL, args, nil, nil, nil)
 		for r.NextRow() {
+			rows++
 		}
 		_, err := r.Close()
 		elapsed = time.Since(start)
 		return err
 	})
-	return elapsed, err
+	return elapsed, rows, err
 }
 
 // Check は、実行せずに計画だけを作らせ、SQLが使えることを確かめる。

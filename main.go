@@ -1,4 +1,4 @@
-// Command slowwhen は、PostgreSQLのSELECT文を値ごとに実行し、比較元と比較先の時間を並べる。
+// Command slowwhen は、PostgreSQLのSELECT文が、どの値のときだけ遅くなるかを調べる。
 package main
 
 import (
@@ -14,17 +14,21 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/peta-skr/slowwhen/internal/compare"
+	"github.com/peta-skr/slowwhen/internal/judge"
 	"github.com/peta-skr/slowwhen/internal/pg"
+	"github.com/peta-skr/slowwhen/internal/report"
 	"github.com/peta-skr/slowwhen/internal/sqlcheck"
 )
 
 // 終了コード
 const (
-	exitOK    = 0
-	exitError = 2 // 使い方の誤り、実行できない値がある
+	exitNotSlow = 0
+	exitSlow    = 1
+	exitError   = 2 // 使い方の誤り、実行できない、判定できない値がある
 )
 
-const usage = `PostgreSQLのSELECT文を値ごとに実行し、比較元と比較先の時間を並べる。
+const usage = `PostgreSQLのSELECT文が、どの値のときだけ遅くなるかを調べる。
 
 2つのDBを比べる:
   slowwhen --db 比較元 --target-db 比較先 --sql query.sql --param 区分=1,2,3,4
@@ -33,7 +37,7 @@ const usage = `PostgreSQLのSELECT文を値ごとに実行し、比較元と比�
   slowwhen --db 接続先 --sql before.sql --target-sql after.sql --param 区分=1,2,3,4
 
 SQLの中では、値の入る場所を $1 と書く。
-終了コード: 0=すべての値を試した(打ち切りを含む) 2=エラー、または実行できない値がある
+終了コード: 0=遅化なし 1=遅化あり 2=エラー、または判定できない値がある
 
 `
 
@@ -58,20 +62,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 type config struct {
 	db, targetDB   string
 	sql, targetSQL string
-	cases          []testCase
-	timeout        time.Duration
-}
-
-// testCase は、パラメータに入れる値の1組。
-type testCase struct {
-	label string // 例: 区分=4
-	args  [][]byte
+	cases          []compare.Case
+	runs           int
+	rule           judge.Rule
 }
 
 func execute(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error) {
 	cfg, err := parseArgs(args, stderr)
 	if errors.Is(err, flag.ErrHelp) {
-		return exitOK, nil
+		return exitNotSlow, nil
 	}
 	if err != nil {
 		return exitError, err
@@ -88,50 +87,41 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) (int,
 	}
 	defer target.Client.Close()
 
-	code := exitOK
-	for _, c := range cfg.cases {
-		times, err := measure(ctx, base, target, c.args)
-		var fatal *pg.FatalError
-		if errors.As(err, &fatal) {
-			return exitError, fmt.Errorf("%s: %w", c.label, err)
-		}
-		if err != nil { // この値だけのエラー。残りの値は続ける
-			times = "実行エラー: " + err.Error()
-			code = exitError
-		}
-		fmt.Fprintf(stdout, "%s  %s\n", c.label, times)
+	outs, err := compare.Run(ctx, base, target, cfg.cases, compare.Options{
+		Rule:     cfg.rule,
+		Runs:     cfg.runs,
+		Progress: func(s string) { fmt.Fprintln(stderr, s) },
+	})
+	if err != nil {
+		return exitError, err
 	}
-	return code, nil
+	if err := report.Write(stdout, outs); err != nil {
+		return exitError, err
+	}
+	return exitCode(outs), nil
 }
 
-// measure は両側で1回ずつ実行し、「0.123秒 → 0.456秒」の形で返す。
-func measure(ctx context.Context, base, target *pg.Query, args [][]byte) (string, error) {
-	var times []string
-	for _, side := range []struct {
-		name string
-		q    *pg.Query
-	}{{"比較元", base}, {"比較先", target}} {
-		elapsed, err := side.q.Run(ctx, args)
+func exitCode(outs []compare.Outcome) int {
+	code := exitNotSlow
+	for _, o := range outs {
 		switch {
-		case errors.Is(err, pg.ErrTimeout):
-			times = append(times, "打ち切り")
-		case err != nil:
-			return "", fmt.Errorf("%s: %w", side.name, err)
-		default:
-			times = append(times, fmt.Sprintf("%.3f秒", elapsed.Seconds()))
+		case o.Err != nil || o.Verdict == judge.Unknown:
+			code = exitError
+		case o.Verdict == judge.Slow:
+			return exitSlow
 		}
 	}
-	return strings.Join(times, " → "), nil
+	return code
 }
 
 // open は接続し、SQLを実行せずに確かめる。
 func open(ctx context.Context, db, sql string, cfg *config) (*pg.Query, error) {
-	client, err := pg.Connect(ctx, db, cfg.timeout)
+	client, err := pg.Connect(ctx, db, cfg.rule.Timeout)
 	if err != nil {
 		return nil, err
 	}
 	q := &pg.Query{Client: client, SQL: sql}
-	if err := q.Check(ctx, cfg.cases[0].args); err != nil {
+	if err := q.Check(ctx, cfg.cases[0].Args); err != nil {
 		client.Close()
 		return nil, err
 	}
@@ -149,7 +139,10 @@ func parseArgs(args []string, stderr io.Writer) (*config, error) {
 	fs.StringVar(&sqlPath, "sql", "", "SQLファイル。SQLを比べるときは変更前")
 	fs.StringVar(&targetPath, "target-sql", "", "変更後のSQLファイル")
 	fs.StringVar(&param, "param", "", "$1 に入れる値の一覧。`名前=値,値,...`")
-	fs.DurationVar(&cfg.timeout, "timeout", 30*time.Second, "SQLを1回の実行ごとに打ち切る時間")
+	fs.IntVar(&cfg.runs, "runs", 5, fmt.Sprintf("値ごとに片側を測る回数(%d〜%d)。遅化の疑いがあれば、さらに同じ回数を測る", judge.MinRuns, judge.MaxRuns))
+	fs.DurationVar(&cfg.rule.Timeout, "timeout", 30*time.Second, "SQLを1回の実行ごとに打ち切る時間")
+	fs.Float64Var(&cfg.rule.MinRatio, "min-ratio", 1.5, "遅化とみなす最小の倍率")
+	fs.DurationVar(&cfg.rule.MinDiff, "min-diff", 10*time.Millisecond, "遅化とみなす最小の差")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil, err
@@ -167,8 +160,14 @@ func parseArgs(args []string, stderr io.Writer) (*config, error) {
 		return nil, errors.New("比較先として --target-db か --target-sql のどちらか一方を指定してください")
 	case param == "":
 		return nil, errors.New("値の一覧として --param を指定してください")
-	case cfg.timeout < time.Millisecond:
+	case cfg.runs < judge.MinRuns || cfg.runs > judge.MaxRuns:
+		return nil, fmt.Errorf("--runs は%d〜%dで指定してください", judge.MinRuns, judge.MaxRuns)
+	case cfg.rule.Timeout < time.Millisecond:
 		return nil, errors.New("--timeout は1ms以上で指定してください")
+	case !(cfg.rule.MinRatio >= 1): // NaNも断る
+		return nil, errors.New("--min-ratio は1以上で指定してください")
+	case cfg.rule.MinDiff < 0:
+		return nil, errors.New("--min-diff は0以上で指定してください")
 	}
 
 	var err error
@@ -200,7 +199,7 @@ func readSQL(path string) (string, error) {
 }
 
 // casesFromFlag は「区分=1,2,3」を読む。値の区切りはCSVと同じで、カンマを含む値は "..." で囲む。
-func casesFromFlag(s string) ([]testCase, error) {
+func casesFromFlag(s string) ([]compare.Case, error) {
 	name, list, ok := strings.Cut(s, "=")
 	if !ok || name == "" || list == "" {
 		return nil, errors.New("--param は 名前=値,値,... の形で指定してください")
@@ -212,7 +211,7 @@ func casesFromFlag(s string) ([]testCase, error) {
 	if len(records) != 1 {
 		return nil, errors.New("--param の値は改行ではなくカンマで区切ってください")
 	}
-	var cases []testCase
+	var cases []compare.Case
 	for _, v := range records[0] {
 		cases = append(cases, newCase(name, v))
 	}
@@ -220,10 +219,10 @@ func casesFromFlag(s string) ([]testCase, error) {
 }
 
 // newCase は値を文字列のまま渡す。型はPostgreSQLがSQLから決める。\N はNULLを表す。
-func newCase(name, value string) testCase {
-	c := testCase{label: name + "=" + value, args: [][]byte{[]byte(value)}}
+func newCase(name, value string) compare.Case {
+	c := compare.Case{Label: name + "=" + value, Args: [][]byte{[]byte(value)}}
 	if value == `\N` {
-		c.args[0] = nil
+		c.Args[0] = nil
 	}
 	return c
 }

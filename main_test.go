@@ -6,14 +6,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/peta-skr/slowwhen/internal/compare"
+	"github.com/peta-skr/slowwhen/internal/judge"
 )
 
 func Test_値の一覧を読む(t *testing.T) {
-	format := func(cs []testCase) string {
+	format := func(cs []compare.Case) string {
 		var ss []string
 		for _, c := range cs {
-			s := c.label + ":"
-			for _, a := range c.args {
+			s := c.Label + ":"
+			for _, a := range c.Args {
 				if a == nil {
 					s += "[NULL]"
 				} else {
@@ -48,7 +51,9 @@ func Test_引数の誤りは接続する前に断る(t *testing.T) {
 		"どちらか一方":            append([]string{"--target-db", "x"}, ok...),
 		"--param を":         ok[:6],
 		"余分な引数":             append(ok[:8:8], "余り"),
+		"--runs は":          append([]string{"--runs", "3"}, ok...),
 		"--timeout は":       append([]string{"--timeout", "0s"}, ok...),
+		"--min-ratio は":     append([]string{"--min-ratio", "NaN"}, ok...),
 		"名前=値":              append(ok[:6:6], "--param", "1,2"),
 		"改行ではなく":            append(ok[:6:6], "--param", "n=1\n2"),
 		"使い方は slowwhen -h":  {"--unknown"},
@@ -94,5 +99,24 @@ func Test_接続先の前後の空白は無視する(t *testing.T) {
 	run(t.Context(), []string{"--db", "\n postgres://app@db.invalid/demo?sslmode=require\n", "--sql", sql, "--target-sql", sql, "--param", "n=1"}, &out, &errOut)
 	if !strings.Contains(errOut.String(), "db.invalid") {
 		t.Errorf("指定したホストにつなごうとしていない: %s", errOut.String())
+	}
+}
+
+func Test_終了コード(t *testing.T) {
+	slow := compare.Outcome{Verdict: judge.Slow}
+	unknown := compare.Outcome{Verdict: judge.Unknown}
+	for _, c := range []struct {
+		outs []compare.Outcome
+		want int
+	}{
+		{[]compare.Outcome{{}, {}}, exitNotSlow},
+		{[]compare.Outcome{{}, slow, unknown}, exitSlow},
+		{[]compare.Outcome{unknown, slow}, exitSlow},
+		{[]compare.Outcome{unknown, {}}, exitError},
+		{[]compare.Outcome{{Err: os.ErrInvalid}}, exitError},
+	} {
+		if got := exitCode(c.outs); got != c.want {
+			t.Errorf("exitCode(%+v) = %d, 期待は %d", c.outs, got, c.want)
+		}
 	}
 }
