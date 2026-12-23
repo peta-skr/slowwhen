@@ -26,9 +26,72 @@ Goで作り、AWS Lambdaで動かします。個人が自分のアカウント�
 
 ## 使い方
 
+### 用意するもの
+
+- Go 1.27以上、Terraform 1.11以上、`make`
+- AWSの認証情報(`aws configure` や `aws sso login` で設定したもの)
+- DiscordのWebhook URL(チャンネルの編集 → 連携サービス → ウェブフック)
+- **Cost Explorerの有効化。** AWSのコンソールで一度開くだけです。使えるまで約1日かかります。
+  IAMユーザーで開けないときは、ルートユーザーでサインインして開きます
+
+### 作成
+
+```sh
+make build
+cd terraform
+terraform init
+read -rs TF_VAR_discord_webhook_url && export TF_VAR_discord_webhook_url
+```
+
+最後の行で入力待ちになるので、Webhook URLを貼り付けてEnterを押します。画面には何も出ず、履歴にも残りません。そのあと、作成します。
+
+```sh
+terraform apply
+```
+
+毎日21時(日本時間)に通知が届きます。すぐに試すときは、次のコマンドで1回動かせます(0.01ドルかかります)。
+
+```sh
+aws lambda invoke --region ap-northeast-1 --function-name slowwhen /dev/stdout
+```
+
+### 設定の変更
+
+`terraform/terraform.tfvars` に書いて、もう一度 `terraform apply` します。
+URLはどこにも保存していないので、新しいターミナルでは、上の `read` の入力もやり直してください。
+
+```hcl
+schedule     = "cron(30 20 * * ? *)"             # 20時30分。朝9時から15時ごろは避ける
+scan_regions = ["ap-northeast-1", "us-east-1"]   # 省略すると、有効な全リージョン
+```
+
+Webhook URLを変えるときは、新しいURLを上の `read` で入力し、`discord_webhook_url_version` を1つ増やします。
+`terraform.tfvars` には、URLを書かないでください。
+
+### 削除
+
+```sh
+cd terraform
+terraform destroy
+```
+
+作ったものは、ログも含めてすべて消えます。`terraform.tfstate` は、削除が終わるまで残しておいてください。
+
+### うまくいかないとき
+
+詳しい理由は、CloudWatch Logsの `/aws/lambda/slowwhen` に残ります。
+
+| 症状 | 考えられる原因 |
+|---|---|
+| 前日の費用: `AccessDeniedException` | Cost Explorerを有効にしていない。IAMユーザーで開けないときは、ルートユーザーで開く |
+| 前日の費用: `DataUnavailableException` | Cost Explorerを有効にした直後。1日ほど待つ |
+| 前日の費用が、前々日よりかなり少ない | まだ集計の途中。翌日の通知の「前々日」で確かめる |
+| 通知が来ない | Webhookを削除したか、URLが間違っている。ログで確認する |
+
+## 手元で動かす
+
 | やりたいこと | コマンド |
 |---|---|
-| Lambda用の実行ファイルを作る | `make build` |
 | テストする(AWSには接続しない) | `go test ./...` |
 | 有効な全リージョンを調べる | `go run ./cmd/slowwhen` |
 | リージョンを指定して調べる(カンマ区切りで複数可) | `go run ./cmd/slowwhen -regions us-east-1` |
@@ -51,4 +114,12 @@ URLを貼り付けてEnterを押します(画面には何も出ません)。そ�
 
 ```sh
 go run ./cmd/slowwhen -notify
+```
+
+### Terraformのテスト
+
+設定が「読み取り専用」などの約束を守っているかを、AWSに何も作らずに確かめられます。
+
+```sh
+make build && cd terraform && terraform init && terraform test
 ```
