@@ -152,6 +152,7 @@ func TestCauses_条件つきのウィンドウ関数(t *testing.T) {
 		return n
 	}
 	check(t, "5行を出して6行目で止まった", window(6))
+	check(t, "合計も出すので、少し先まで読んだ", window(8))
 	check(t, "PARTITION BYがあり、最後まで読んだ", window(2000), "aの読み取り 2000")
 }
 
@@ -165,6 +166,15 @@ func TestCauses_同じ表を2回読むときの別名をパーティションと
 	inner := orders("orders_1", 1, -1)
 	inner.IndexCond = "(orders_1.parent_id = orders.id)"
 	target := joined("Nested Loop", 1000, -1, orders("orders", 1000, -1), inner)
+	if got := Causes(base, target, true); len(got) != 0 {
+		t.Errorf("見積りはどれも正しいのに Causes = %+v", got)
+	}
+}
+
+func TestCauses_順番が入れ替わった結合を取り違えない(t *testing.T) {
+	list := func() *Node { return measured(&Node{Type: "ProjectSet", PlanRows: 2}, 2) } // IN (SELECT unnest($1))
+	base := joined("Hash Join", 100, 100, joined("Hash Join", 48000, 48000, table("a", 50000, 50000), list()), list())
+	target := joined("Hash Join", 100, -1, joined("Hash Join", 400, -1, table("a", 50000, -1), list()), list())
 	if got := Causes(base, target, true); len(got) != 0 {
 		t.Errorf("見積りはどれも正しいのに Causes = %+v", got)
 	}

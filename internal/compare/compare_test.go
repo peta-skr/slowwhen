@@ -160,6 +160,10 @@ func TestRun_たまたまの時間切れでは測るのをやめない(t *testin
 	if err != nil || outs[0].Verdict != judge.NotSlow || outs[0].TargetCut || outs[0].Target != 100*ms {
 		t.Errorf("比較先がたまに止まる: %+v, %v", outs, err)
 	}
+	outs, _, err = runFake(t, "1", steady(100*ms), stall(600*ms, 1, 2, 9))
+	if err != nil || outs[0].Verdict != judge.Slow || outs[0].TargetCut || outs[0].Target != 600*ms {
+		t.Errorf("1回目は止まり、測り直しではほとんど終わる: %+v, %v", outs, err)
+	}
 	outs, log, err := runFake(t, "1", stall(100*ms, 3), stall(600*ms, 4))
 	if err != nil || outs[0].Verdict != judge.Slow || outs[0].BaseCut || outs[0].Target != 600*ms {
 		t.Errorf("両側がたまに止まる: %+v, %v", outs, err)

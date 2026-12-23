@@ -148,6 +148,9 @@ func annotateNode(n *Node, all []string, p parallel, early, rescan bool) {
 	r.deferred = n.refersTo(outside(all, own))
 	n.rows = r
 
+	if n.Type == "Subquery Scan" && n.Filter != "" {
+		all = own // 順位などで絞り込むので、下のずれは外側の結合まで伝わらない
+	}
 	in := n.inputs()
 	if n.Type == "Gather" || n.Type == "Gather Merge" {
 		p = parallel{divisor: parallelDivisor(n.WorkersPlanned), execs: n.ActualLoops}
@@ -182,7 +185,7 @@ func (n *Node) stoppedEarly() bool {
 		return false
 	}
 	out, read := n.ActualRows, in[0].ActualRows
-	return out == nil || read == nil || *read <= *out+1 // 条件を外れた最初の行で止まる
+	return out == nil || read == nil || *read <= *out+minRows // sum() OVER などは少し先まで読む
 }
 
 // outside は、all のうち own にない別名を返す。
@@ -308,8 +311,12 @@ func pairNodes(base, target *Node, sameSQL bool) map[*Node]*Node {
 	pairs := map[*Node]*Node{}
 	for id, t := range ts {
 		b := bs[id]
-		// 集約の上の集約のように、同じ組み合わせが重なることがある。同じSQLなら、上から順に対応する
-		if len(b) != len(t) || len(t) > 1 && !sameSQL {
+		if len(b) != len(t) {
+			continue
+		}
+		// 集約の上の集約は、同じ組み合わせになる。同じSQLなら、上から順に対応する。
+		// 結合は順番が入れ替わるので、対応を決められない。
+		if len(t) > 1 && (!sameSQL || t[0].kind() != aggregate || len(t[0].leaves()) == 0) {
 			continue
 		}
 		for i := range t {

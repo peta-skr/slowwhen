@@ -1,2 +1,2 @@
-# Windowsで取り出しても、コンテナの中で実行できるようにする
+# Windowsで取り出しても、bashで実行できるようにする
 *.sh text eol=lf

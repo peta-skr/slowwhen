@@ -99,6 +99,18 @@ func Test_エラーにパスワードを出さない(t *testing.T) {
 	}
 }
 
+func Test_接続先の前後の空白は無視する(t *testing.T) {
+	sql := filepath.Join(t.TempDir(), "q.sql")
+	if err := os.WriteFile(sql, []byte("SELECT $1::int"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	run(t.Context(), []string{"--db", "\n postgres://app@db.invalid/demo?sslmode=require\n", "--sql", sql, "--target-sql", sql, "--param", "n=1"}, &out, &errOut)
+	if !strings.Contains(errOut.String(), "db.invalid") {
+		t.Errorf("指定したホストにつなごうとしていない: %s", errOut.String())
+	}
+}
+
 func Test_終了コード(t *testing.T) {
 	slow := compare.Outcome{Verdict: judge.Slow}
 	unknown := compare.Outcome{Verdict: judge.Unknown}

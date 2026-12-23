@@ -120,21 +120,20 @@ func (c *measurement) outcome(rule judge.Rule) Outcome {
 	if c.err != nil {
 		return o
 	}
-	var base, target []time.Duration
-	for _, r := range c.rounds {
-		base, target = append(base, r.Base...), append(target, r.Target...)
-	}
-	o.Base, o.BaseCut = rule.Typical(base)
-	o.Target, o.TargetCut = rule.Typical(target)
+	shown := c.rounds[len(c.rounds)-1] // 測り直したなら、その時間を示す
 	if len(c.rounds) == 2 {
-		switch again := c.rounds[1]; c.verdict {
+		switch c.verdict {
 		case judge.NotSlow:
-			o.Unconfirmed = rule.Suspect(again) == judge.Slow
+			o.Unconfirmed = rule.Suspect(shown) == judge.Slow
 			o.Vanished = !o.Unconfirmed
 		case judge.Unknown:
-			_, o.RetestCut = rule.Typical(again.Base)
+			if _, o.RetestCut = rule.Typical(shown.Base); o.RetestCut {
+				shown = c.rounds[0]
+			}
 		}
 	}
+	o.Base, o.BaseCut = rule.Typical(shown.Base)
+	o.Target, o.TargetCut = rule.Typical(shown.Target)
 	return o
 }
 

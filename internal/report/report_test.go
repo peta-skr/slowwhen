@@ -16,7 +16,7 @@ const ms = time.Millisecond
 func TestWrite(t *testing.T) {
 	outs := []compare.Outcome{
 		{Label: "区分=1", Base: 800 * ms, Target: 810 * ms},
-		{Label: "区分=4", Base: 900 * ms, Target: 5600 * ms, Verdict: judge.Slow,
+		{Label: "区分=4", Base: 900 * ms, Target: 5600 * ms, Verdict: judge.Slow, BaseRows: 48000, TargetRows: 47999,
 			Causes:  []plan.Cause{{Where: "注文と顧客の結合", Estimated: 10, Actual: 48000, Loops: 1}},
 			Changes: []string{"結合方法 Hash Join → Nested Loop"}},
 		{Label: "区分=10", Base: 78 * ms, Target: 30 * time.Second, TargetCut: true, Verdict: judge.Slow, NoActuals: true,
@@ -30,6 +30,7 @@ func TestWrite(t *testing.T) {
 	want := `
 区分=1   0.8秒 → 0.8秒
 区分=4   0.9秒 → 5.6秒  ← 遅化 (6.2倍)
+  注意: 結果の行数が違う (48,000行 → 47,999行)
   原因候補: 注文と顧客の結合
     見積り 10行 / 実際 48,000行
   計画の変化: 結合方法 Hash Join → Nested Loop
