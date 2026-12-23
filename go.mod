@@ -3,10 +3,12 @@ module github.com/peta-skr/slowwhen
 go 1.27.0
 
 require (
+	github.com/aws/aws-lambda-go v1.55.1
 	github.com/aws/aws-sdk-go-v2 v1.51.2
 	github.com/aws/aws-sdk-go-v2/config v1.34.3
 	github.com/aws/aws-sdk-go-v2/service/costexplorer v1.78.3
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.357.0
+	github.com/aws/aws-sdk-go-v2/service/ssm v1.86.3
 	github.com/aws/smithy-go v1.32.0
 )
 

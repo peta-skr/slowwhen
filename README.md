@@ -28,6 +28,7 @@ Goで作り、AWS Lambdaで動かします。個人が自分のアカウント�
 
 | やりたいこと | コマンド |
 |---|---|
+| Lambda用の実行ファイルを作る | `make build` |
 | テストする(AWSには接続しない) | `go test ./...` |
 | 有効な全リージョンを調べる | `go run ./cmd/slowwhen` |
 | リージョンを指定して調べる(カンマ区切りで複数可) | `go run ./cmd/slowwhen -regions us-east-1` |

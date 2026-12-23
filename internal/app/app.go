@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +53,30 @@ func NewCollector(cfg aws.Config, regions []string) Collector {
 // ParseRegions は、"ap-northeast-1,us-east-1" のような指定を分解します。
 func ParseRegions(list string) []string {
 	return strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+// 通知のために残しておく時間です。
+// どこかのリージョンの応答が遅くても、制限時間のこれだけ前に取得を打ち切り、
+// 取得できた分を通知します。
+const sendReserve = 20 * time.Second
+
+// Run は、レポートを作って send に渡します。手元のコマンドとLambdaの共通部分です。
+func (c Collector) Run(ctx context.Context, now time.Time, send func(context.Context, report.Report) error) error {
+	collectCtx := ctx
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		collectCtx, cancel = context.WithDeadline(ctx, deadline.Add(-sendReserve))
+		defer cancel()
+	}
+	r := c.Collect(collectCtx, now)
+
+	// 通知には理由の種類だけが載る。原因を調べられるよう、詳しい内容はログに残す。
+	for _, f := range r.Failures {
+		slog.Warn("取得に失敗しました", "target", f.Kind, "region", f.Region, "error", f.Err)
+	}
+	slog.Info("取得が終わりました", "items", len(r.Items), "failures", len(r.Failures))
+
+	return send(ctx, r)
 }
 
 // Collect は、費用と、各リージョンの無駄を同時に集めます。

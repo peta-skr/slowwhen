@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -123,4 +124,50 @@ func TestParseRegions(t *testing.T) {
 			t.Errorf("ParseRegions(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+// 応答しないリージョンがあっても、打ち切って通知まで進むこと。
+func TestRunSendsEvenIfRegionHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Lambdaの制限時間と同じ60秒を与える。
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		time.Sleep(20 * time.Second) // 通知先を読むのに、時間がかかったことにする
+
+		c := Collector{
+			Cost:    fakeCost{},
+			EC2:     func(region string) EC2API { return hangingEC2{fakeEC2{region: region}} },
+			Regions: []string{"us-east-1"},
+		}
+		sent := false
+		err := c.Run(ctx, now, func(ctx context.Context, r report.Report) error {
+			sent = true
+			if ctx.Err() != nil {
+				t.Error("通知に使う時間が残っていない")
+			}
+			if r.Cost == nil || len(r.Failures) != 1 || r.Failures[0].Kind != report.EBS {
+				t.Errorf("レポートの内容: %+v", r)
+			}
+			return errFake
+		})
+		if !sent || !errors.Is(err, errFake) {
+			t.Errorf("sent=%v err=%v", sent, err)
+		}
+	})
+}
+
+// hangingEC2 は、EBSの一覧だけ、打ち切られるまで応答しません。
+// Elastic IPはすぐに返しますが、時間切れになってから呼ばれると失敗します。
+type hangingEC2 struct{ fakeEC2 }
+
+func (hangingEC2) DescribeVolumes(ctx context.Context, _ *ec2.DescribeVolumesInput, _ ...func(*ec2.Options)) (*ec2.DescribeVolumesOutput, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (f hangingEC2) DescribeAddresses(ctx context.Context, in *ec2.DescribeAddressesInput, opts ...func(*ec2.Options)) (*ec2.DescribeAddressesOutput, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return f.fakeEC2.DescribeAddresses(ctx, in, opts...)
 }

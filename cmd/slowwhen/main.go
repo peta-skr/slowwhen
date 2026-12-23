@@ -12,6 +12,7 @@ import (
 
 	"github.com/peta-skr/slowwhen/internal/app"
 	"github.com/peta-skr/slowwhen/internal/discord"
+	"github.com/peta-skr/slowwhen/internal/report"
 )
 
 // 通知先を入れる環境変数の名前。
@@ -54,17 +55,13 @@ func run(ctx context.Context, regions string, notify bool) error {
 		return fmt.Errorf("AWSの設定を読めません: %w", err)
 	}
 
-	r := app.NewCollector(cfg, app.ParseRegions(regions)).Collect(ctx, time.Now())
-	text := r.Text(discord.Limit)
-	fmt.Print(text)
-
-	// レポートには理由の種類だけが載る。原因を調べられるよう、詳しい内容は別に出す。
-	for _, f := range r.Failures {
-		fmt.Fprintf(os.Stderr, "詳細: %s %s: %v\n", f.Kind, f.Region, f.Err)
-	}
-
-	if notify {
+	collector := app.NewCollector(cfg, app.ParseRegions(regions))
+	return collector.Run(ctx, time.Now(), func(ctx context.Context, r report.Report) error {
+		text := r.Text(discord.Limit)
+		fmt.Print(text)
+		if !notify {
+			return nil
+		}
 		return hook.Send(ctx, text)
-	}
-	return nil
+	})
 }
