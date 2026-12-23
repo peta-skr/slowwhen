@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
+
+	"github.com/peta-skr/slowwhen/internal/plan"
 )
 
 // ErrTimeout は、時間切れでSQLを打ち切ったことを表す。
@@ -98,27 +100,49 @@ func (q *Query) Run(ctx context.Context, args [][]byte) (elapsed time.Duration, 
 	return elapsed, rows, err
 }
 
-// Check は、実行せずに計画だけを作らせ、SQLが使えることを確かめる。
-func (q *Query) Check(ctx context.Context, args [][]byte) error {
-	explain := func(args [][]byte) error {
-		return q.Client.readOnly(ctx, func(ctx context.Context) error {
-			return q.Client.conn.ExecParams(ctx, "EXPLAIN "+q.SQL, args, nil, nil, nil).Read().Err
-		})
+// Explain は実行計画を返す。analyze なら実際に実行し、行数の実測も含める。
+func (q *Query) Explain(ctx context.Context, args [][]byte, analyze bool) (*plan.Node, error) {
+	// 必要なのは行数だけなので、時刻の取得(TIMING)は止めて負荷を減らす。
+	options := "VERBOSE, FORMAT JSON"
+	if analyze {
+		options += ", ANALYZE, TIMING OFF"
 	}
-	err := explain(args)
+	var out []byte
+	err := q.Client.readOnly(ctx, func(ctx context.Context) error {
+		r := q.Client.conn.ExecParams(ctx, "EXPLAIN ("+options+") "+q.SQL, args, nil, nil, nil).Read()
+		if r.Err == nil {
+			out = r.Rows[0][0]
+		}
+		return r.Err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return plan.Parse(out)
+}
+
+// Check は、実行せずに計画だけを作り、SQLが使えることと書き込まないことを確かめる。
+func (q *Query) Check(ctx context.Context, args [][]byte) error {
+	root, err := q.Explain(ctx, args, false)
 	var pgErr *pgconn.PgError
 	var fatal *FatalError
 	if errors.As(err, &pgErr) && !errors.As(err, &fatal) {
 		switch pgErr.Code[:2] {
 		case "08", "42": // パラメータの数の間違い、構文や名前の間違い
 			// ただし、存在しない表の名前を値に渡したときなども42になる。値をNULLにしても出るならSQLの間違い
-			if explain(make([][]byte, len(args))) != nil {
+			if _, nullErr := q.Explain(ctx, make([][]byte, len(args)), false); nullErr != nil {
 				return err
 			}
 		}
 		return nil // 値しだいのエラー。計測のときに値ごとに報告する
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if root.Writes() {
+		return errors.New("SELECT文だけを受け付けます(書き込みや行ロックを含んでいます)")
+	}
+	return nil
 }
 
 // readOnly は、読み取り専用トランザクションの中で f を実行し、必ずロールバックする。
