@@ -28,3 +28,24 @@ services:
       - ./demo/initdb/01_schema.sql:/docker-entrypoint-initdb.d/01.sql:ro
       - ./demo/initdb/02_load.sql:/docker-entrypoint-initdb.d/02.sql:ro
       - ./demo/initdb/03_load_large_accounts.sql:/docker-entrypoint-initdb.d/03.sql:ro
+
+  # 合格条件のテスト: docker compose run --rm test
+  test:
+    image: golang:1.27-bookworm
+    profiles: [test]
+    working_dir: /src
+    volumes:
+      - .:/src
+      - go-cache:/root/.cache/go-build
+      - go-mod:/go/pkg/mod
+    environment:
+      SLOWWHEN_TEST_BASE_DB: postgres://postgres:demo@db-base/demo
+      SLOWWHEN_TEST_TARGET_DB: postgres://postgres:demo@db-target/demo
+    command: ["go", "test", "-count=1", "./..."]
+    depends_on:
+      db-base: { condition: service_healthy }
+      db-target: { condition: service_healthy }
+
+volumes:
+  go-cache:
+  go-mod:
