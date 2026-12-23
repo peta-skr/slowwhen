@@ -17,8 +17,14 @@ func Changes(base, target *Node) []string {
 	var scans []string
 	for _, l := range target.allLeaves() { // 計画に出る順で並べる
 		name := l.source()
+		if len(bs[name]) == 0 {
+			continue
+		}
 		b, t := tally(bs[name]), tally(ts[name])
-		if len(bs[name]) == 0 || b == t {
+		if b == t { // 方法が同じでも、使う索引が違うことがある
+			b, t = tally(base.indexes(name)), tally(target.indexes(name))
+		}
+		if b == t {
 			continue
 		}
 		s := fmt.Sprintf("%s %s → %s", name, b, t)
@@ -53,6 +59,26 @@ func (n *Node) methods(k kind) map[string][]string {
 	}
 	walk(n)
 	return m
+}
+
+// indexes は、表 name を読むのに使っている索引の名前を集める。
+func (n *Node) indexes(name string) []string {
+	var found []string
+	var collect func(*Node)
+	collect = func(n *Node) {
+		if n.Index != "" {
+			found = append(found, "索引"+n.Index)
+		}
+		for _, c := range n.Plans { // Bitmap Heap Scan の索引は子ノードにある
+			collect(c)
+		}
+	}
+	for _, l := range n.allLeaves() {
+		if l.source() == name {
+			collect(l)
+		}
+	}
+	return found
 }
 
 func (n *Node) allLeaves() []*Node {

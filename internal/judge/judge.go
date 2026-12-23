@@ -19,7 +19,7 @@ const (
 )
 
 // MaxP は、変化がなくてもこれだけの差が偶然出る確率の上限。
-// この値とMinRunsの根拠は docs/decisions.md の「遅化の判定」にある。
+// 根拠は docs/decisions.md の「緩く疑ってから、測り直して確定する」にある。
 const MaxP = 0.001
 
 // 1回あたりの計測回数の範囲。MinRunsより少ないと順位検定がMaxPを下回れない。
@@ -29,10 +29,14 @@ const (
 )
 
 // Side は、片側を1ラウンド測った結果。
+// 時間切れで打ち切った回は、上限の時間がかかったものとしてTimesに入れ、Cutsにも数える。
 type Side struct {
 	Times []time.Duration
-	Cut   bool // 時間切れで打ち切った。以後このラウンドでは測っていない
+	Cuts  int
 }
+
+// NeverFinished は、測ったどの回も時間内に終わらなかったかを返す。
+func (s Side) NeverFinished() bool { return s.Cuts > 0 && s.Cuts == len(s.Times) }
 
 // Round は、比較元と比較先を交互に測った1ラウンド分。
 type Round struct{ Base, Target Side }
@@ -44,26 +48,28 @@ type Rule struct {
 	Timeout  time.Duration
 }
 
-// Typical は代表的な実行時間を返す。打ち切ったときはTimeoutで、実際はそれ以上かかる。
-func (r Rule) Typical(s Side) time.Duration {
-	if s.Cut {
-		return r.Timeout
+// Typical は代表的な実行時間を返す。cut なら上限の時間で、実際はそれ以上かかる。
+func (r Rule) Typical(s Side) (d time.Duration, cut bool) {
+	m := Median(s.Times)
+	if m >= r.Timeout {
+		return r.Timeout, true
 	}
-	return Median(s.Times)
+	return m, false
 }
 
 // Suspect は1ラウンドだけを見て、測り直す必要があるかを返す。
 func (r Rule) Suspect(m Round) Verdict {
-	base, target := r.Typical(m.Base), r.Typical(m.Target)
+	base, baseCut := r.Typical(m.Base)
+	target, targetCut := r.Typical(m.Target)
 	exceeds := float64(target) >= r.MinRatio*float64(base) && target-base >= r.MinDiff
 	switch {
-	case m.Base.Cut && m.Target.Cut:
+	case baseCut && targetCut:
 		return Unknown
-	case m.Base.Cut:
+	case baseCut:
 		return NotSlow
 	case exceeds:
 		return Slow
-	case m.Target.Cut: // Timeoutが短く、増えたかどうかを確かめられない
+	case targetCut: // Timeoutが短く、増えたかどうかを確かめられない
 		return Unknown
 	}
 	return NotSlow
@@ -74,14 +80,11 @@ func (r Rule) Confirm(first, second Round) Verdict {
 	if v := r.Suspect(second); v != Slow {
 		return v
 	}
-	if first.Target.Cut && second.Target.Cut {
-		return Slow // 比較元は毎回終わり、比較先は時間を置いても終わらない
+	if first.Target.NeverFinished() && second.Target.NeverFinished() {
+		return Slow // 比較元は終わるのに、比較先は時間を置いても一度も終わらない
 	}
 	base := slices.Concat(first.Base.Times, second.Base.Times)
 	target := slices.Concat(first.Target.Times, second.Target.Times)
-	if first.Target.Cut || second.Target.Cut {
-		target = append(target, r.Timeout)
-	}
 	if PValue(base, target) > MaxP {
 		return NotSlow
 	}

@@ -93,11 +93,19 @@ func tokenize(s string) ([]token, error) {
 			}
 			word := strings.ToUpper(rest[:n])
 			if word == "E" && n < len(rest) && rest[n] == '\'' { // E'...' は \' を含められる
-				q := quotedLen(rest[n:], true)
-				if q < 0 {
-					return nil, errors.New("SQLの引用符が閉じていません")
+				for more := true; more; {
+					q := quotedLen(rest[n:], true)
+					if q < 0 {
+						return nil, errors.New("SQLの引用符が閉じていません")
+					}
+					n += q
+					// 改行をはさんで次の引用符があれば、同じ文字列の続き
+					gap := len(rest[n:]) - len(strings.TrimLeft(rest[n:], " \t\r\n\f\v"))
+					more = strings.ContainsAny(rest[n:n+gap], "\r\n") && strings.HasPrefix(rest[n+gap:], "'")
+					if more {
+						n += gap
+					}
 				}
-				n += q
 			}
 			toks = append(toks, token{word, i})
 			i += n

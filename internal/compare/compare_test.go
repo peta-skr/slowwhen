@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -141,5 +142,45 @@ func TestRun_値ごとのエラーは続け_致命的なエラーは止める(t 
 	}
 	if _, log, err := runFake(t, "12", steady(100*ms), target(&pg.FatalError{Err: bad})); !errors.Is(err, bad) || !reflect.DeepEqual(log, []string{"元1", "先1"}) {
 		t.Errorf("止まらなかった: %v %v", log, err)
+	}
+}
+
+// 1度の時間切れだけで測るのをやめると、変化のないSQLを遅化と間違えたり、本当の遅化を見逃したりする。
+func TestRun_たまたまの時間切れでは測るのをやめない(t *testing.T) {
+	stall := func(d time.Duration, at ...int) func(string, int) (time.Duration, error) {
+		return func(_ string, call int) (time.Duration, error) {
+			if slices.Contains(at, call) {
+				return -1, nil
+			}
+			return d, nil
+		}
+	}
+	outs, _, err := runFake(t, "1", steady(100*ms), stall(100*ms, 2, 8))
+	if err != nil || outs[0].Verdict != judge.NotSlow || outs[0].TargetCut || outs[0].Target != 100*ms {
+		t.Errorf("比較先がたまに止まる: %+v, %v", outs, err)
+	}
+	outs, log, err := runFake(t, "1", stall(100*ms, 3), stall(600*ms, 4))
+	if err != nil || outs[0].Verdict != judge.Slow || outs[0].BaseCut || outs[0].Target != 600*ms {
+		t.Errorf("両側がたまに止まる: %+v, %v", outs, err)
+	}
+	if last := log[len(log)-1]; last != "先1の計画(実測)" {
+		t.Errorf("終わるSQLなのに、計画の実測を取らなかった: %s", last)
+	}
+}
+
+func TestRun_両側とも終わらなければ判定できないとする(t *testing.T) {
+	outs, log, err := runFake(t, "1", steady(-1), steady(-1))
+	if err != nil || outs[0].Verdict != judge.Unknown || len(log) != 4 {
+		t.Errorf("結果 = %+v, %v, %v", outs, log, err)
+	}
+}
+
+func TestRun_2回とも遅いのに確定できなければ_消えたとは言わない(t *testing.T) {
+	seq := func(ds ...time.Duration) func(string, int) (time.Duration, error) {
+		return func(_ string, call int) (time.Duration, error) { return ds[(call-1)%6] * ms, nil }
+	}
+	outs, _, err := runFake(t, "1", seq(0, 300, 400, 500, 900, 950), seq(0, 350, 600, 800, 920, 960))
+	if err != nil || outs[0].Verdict != judge.NotSlow || !outs[0].Unconfirmed || outs[0].Vanished {
+		t.Errorf("結果 = %+v, %v", outs, err)
 	}
 }

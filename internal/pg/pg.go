@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -36,8 +38,14 @@ type Client struct {
 // パスワードはPGPASSWORDや~/.pgpassからも読まれる。
 func Connect(ctx context.Context, connString string, timeout time.Duration) (*Client, error) {
 	cfg, err := pgconn.ParseConfig(connString)
-	if err != nil {
-		return nil, err // pgconnがパスワードを伏せている
+	// エラーの文や誤って読まれたホスト名には、パスワードが混ざることがある。そのまま表示しない。
+	var pathErr *fs.PathError
+	switch {
+	case errors.As(err, &pathErr): // 証明書などのファイルを読めない
+		return nil, fmt.Errorf("接続先の設定を読めません: %w", pathErr)
+	case err != nil || strings.ContainsAny(cfg.Host+cfg.Database, "@"):
+		return nil, errors.New("接続先を読めません。postgres://ユーザー@ホスト/DB名 か key=value の形で指定してください。" +
+			"URLの中のパスワードの記号は、@ を %40 のように書き換えてください")
 	}
 	cfg.RuntimeParams["client_encoding"] = "UTF8"
 	cfg.RuntimeParams["application_name"] = "slowwhen"
@@ -113,7 +121,10 @@ func (q *Query) Check(ctx context.Context, args [][]byte) error {
 	if errors.As(err, &pgErr) && !errors.As(err, &fatal) {
 		switch pgErr.Code[:2] {
 		case "08", "42": // パラメータの数の間違い、構文や名前の間違い
-			return err
+			// ただし、存在しない表の名前を値に渡したときなども42になる。値をNULLにしても出るならSQLの間違い
+			if _, nullErr := q.Explain(ctx, make([][]byte, len(args)), false); nullErr != nil {
+				return err
+			}
 		}
 		return nil // 値しだいのエラー。計測のときに値ごとに報告する
 	}
@@ -145,7 +156,8 @@ func (c *Client) readOnly(ctx context.Context, f func(context.Context) error) er
 	if ctx.Err() != nil {
 		return &FatalError{context.Cause(ctx)}
 	}
-	if _, rbErr := c.conn.Exec(ctx, "ROLLBACK").ReadAll(); rbErr != nil {
+	// アドバイザリロックはロールバックしても残り、もう一方の接続を待たせてしまう。
+	if _, rbErr := c.conn.Exec(ctx, "ROLLBACK; SELECT pg_advisory_unlock_all()").ReadAll(); rbErr != nil {
 		return &FatalError{errors.Join(err, rbErr)}
 	}
 

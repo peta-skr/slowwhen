@@ -12,6 +12,7 @@ func TestSelect_受け付ける(t *testing.T) {
 		"((SELECT 1) UNION (SELECT 2))":       "((SELECT 1) UNION (SELECT 2))",
 		"SELECT '; DELETE FROM t', 'it''s;'":  "SELECT '; DELETE FROM t', 'it''s;'",
 		`SELECT E'\'; x' , "a;""b"`:           `SELECT E'\'; x' , "a;""b"`,
+		"SELECT E'a'\n  'b\\'c;'":             "SELECT E'a'\n  'b\\'c;'",
 		"SELECT $$ a; b $$, $t$ ; $$ $t$":     "SELECT $$ a; b $$, $t$ ; $$ $t$",
 		"SELECT $1::int, a$b FROM t":          "SELECT $1::int, a$b FROM t",
 		`SELECT "into", 'into' FROM t`:        `SELECT "into", 'into' FROM t`,

@@ -64,6 +64,7 @@ func Test_引数の誤りは接続する前に断る(t *testing.T) {
 		"--timeout は":       append([]string{"--timeout", "0s"}, ok...),
 		"--min-ratio は":     append([]string{"--min-ratio", "NaN"}, ok...),
 		"名前=値":              append(ok[:6:6], "--param", "1,2"),
+		"改行ではなく":            append(ok[:6:6], "--param", "n=1\n2"),
 		"使い方は slowwhen -h":  {"--unknown"},
 		"no such file":      append([]string{"--db", "x", "--sql", "ない.sql"}, ok[4:]...),
 		"failed to connect": ok,
@@ -71,6 +72,28 @@ func Test_引数の誤りは接続する前に断る(t *testing.T) {
 		var out, errOut bytes.Buffer
 		if code := run(t.Context(), args, &out, &errOut); code != exitError || !strings.Contains(errOut.String(), want) {
 			t.Errorf("%v\n終了コード %d, %s\n期待は %q", args, code, errOut.String(), want)
+		}
+	}
+}
+
+func Test_エラーにパスワードを出さない(t *testing.T) {
+	sql := filepath.Join(t.TempDir(), "q.sql")
+	if err := os.WriteFile(sql, []byte("SELECT $1::int"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, db := range [][]string{
+		{"postgres://app:s3cret/x@db.invalid/demo"},
+		{"postgres://app:pa@s3cret@db.invalid/demo"},
+		{"postgres://app:s3cret%zz@db.invalid/demo"},
+		{"postgres://app:s3cret@db.invalid:port/demo"},
+		{"postgres://app:s3cret@db.invalid/demo?sslmode=bad"},
+		{"host=db.invalid port=x password=s3cret"},
+		{"host=db.invalid", "password=s3cret"}, // 引用符で囲み忘れた
+	} {
+		args := append([]string{"--sql", sql, "--target-sql", sql, "--param", "n=1", "--db"}, db...)
+		var out, errOut bytes.Buffer
+		if code := run(t.Context(), args, &out, &errOut); code != exitError || strings.Contains(errOut.String(), "s3cret") {
+			t.Errorf("%s: 終了コード %d, %s", db, code, errOut.String())
 		}
 	}
 }

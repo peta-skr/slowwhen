@@ -16,6 +16,7 @@ type Node struct {
 	SubplanName    string   `json:"Subplan Name"`
 	JoinType       string   `json:"Join Type"`
 	Strategy       string   `json:"Strategy"`
+	PartialMode    string   `json:"Partial Mode"`
 	ParallelAware  bool     `json:"Parallel Aware"`
 	WorkersPlanned int      `json:"Workers Planned"`
 	InnerUnique    bool     `json:"Inner Unique"`
@@ -23,6 +24,7 @@ type Node struct {
 	Alias          string   `json:"Alias"`
 	CTE            string   `json:"CTE Name"`
 	Function       string   `json:"Function Name"`
+	Index          string   `json:"Index Name"`
 	PlanRows       float64  `json:"Plan Rows"`
 	ActualRows     *float64 `json:"Actual Rows"` // 1回あたりの平均。PostgreSQL 18からは小数
 	ActualLoops    float64  `json:"Actual Loops"`
@@ -36,6 +38,7 @@ type Node struct {
 	JoinFilter   string `json:"Join Filter"`
 	CacheKey     string `json:"Cache Key"`
 	FunctionCall string `json:"Function Call"`
+	RunCondition string `json:"Run Condition"` // 満たさなくなったら読むのをやめる
 
 	Plans []*Node `json:"Plans"`
 
@@ -85,6 +88,7 @@ const (
 	join                  // 結合
 	aggregate             // グループ化や重複除去
 	expand                // unnestなど、SELECT句で行を増やす関数
+	appended              // パーティションやUNION ALLの連結
 )
 
 func (n *Node) kind() kind {
@@ -92,7 +96,12 @@ func (n *Node) kind() kind {
 	case "Nested Loop", "Hash Join", "Merge Join":
 		return join
 	case "Aggregate", "Group", "Unique", "SetOp":
+		if n.PartialMode == "Partial" {
+			return other // 並列実行の途中の集計。グループ数はプロセスごとに重複する
+		}
 		return aggregate
+	case "Append", "Merge Append":
+		return appended
 	case "ProjectSet":
 		return expand
 	case "Bitmap Index Scan": // 親の Bitmap Heap Scan と合わせて1つの読み取り
@@ -131,10 +140,15 @@ func (n *Node) leaves() []*Node {
 }
 
 // key は、読んでいる表の組み合わせ。結合の順番や方法が違う計画どうしの照合に使う。
-func (n *Node) key() string {
+// withAlias なら別名も含め、同じ表を複数回読むときに区別する。別名が同じと言えるのは、同じSQLのときだけ。
+func (n *Node) key(withAlias bool) string {
 	var names []string
 	for _, l := range n.leaves() {
-		names = append(names, l.source())
+		name := l.source()
+		if withAlias {
+			name += "\x01" + l.Alias
+		}
+		names = append(names, name)
 	}
 	slices.Sort(names)
 	return strings.Join(names, "\x00")

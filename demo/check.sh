@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export COMPOSE_PROJECT_NAME=slowwhen-check
-trap 'docker compose down -v --rmi local >/dev/null 2>&1' EXIT
+trap 'docker compose --profile "*" down -v --rmi local >/dev/null 2>&1' EXIT
 
 out=$(docker compose run --rm demo 2>/dev/null)
 echo "$out"

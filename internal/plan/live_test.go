@@ -33,10 +33,27 @@ CREATE TABLE part (id int, a int, b int) PARTITION BY RANGE (id);
 CREATE TABLE part_1 PARTITION OF part FOR VALUES FROM (0) TO (50000);
 CREATE TABLE part_2 PARTITION OF part FOR VALUES FROM (50000) TO (200000);
 INSERT INTO part SELECT id, a, b FROM pair;
+-- 種類1の客は3人だけだが、注文が集中している。
+CREATE TABLE cust AS SELECT n AS id, CASE WHEN n <= 3 THEN 1 ELSE 2 END AS kind FROM generate_series(1, 5000) n;
+CREATE TABLE ord AS SELECT n AS id, CASE WHEN n <= 30000 THEN n % 3 + 1 ELSE n % 4997 + 4 END AS cust_id FROM generate_series(1, 60000) n;
+CREATE TABLE pcust (id int, kind int) PARTITION BY RANGE (id);
+CREATE TABLE pcust_1 PARTITION OF pcust FOR VALUES FROM (0) TO (2500);
+CREATE TABLE pcust_2 PARTITION OF pcust FOR VALUES FROM (2500) TO (10000);
+INSERT INTO pcust SELECT * FROM cust;
+-- 5倍ずつ外れる列。1つなら小さいが、重なると大きくなる。
+CREATE TABLE five AS SELECT n AS id, n % 5 AS a, n % 5 AS b FROM generate_series(1, 10000) n;
+-- 1つの区画は小さいが、60個を合わせると大きく外れる。
+CREATE TABLE many (day int, a int, b int) PARTITION BY LIST (day);
+DO $$ BEGIN FOR d IN 1..60 LOOP
+	EXECUTE format('CREATE TABLE many_%s PARTITION OF many FOR VALUES IN (%s)', d, d);
+END LOOP; END $$;
+INSERT INTO many SELECT d, n % 20, n % 20 FROM generate_series(1, 60) d, generate_series(1, 1000) n;
+CREATE INDEX ON ord (cust_id);
+CREATE INDEX ON five (id);
 CREATE INDEX ON pair (id);
 CREATE INDEX ON item (id);
 CREATE INDEX ON item (a);
-ANALYZE pair, item, dup, "Mixed", part;
+ANALYZE pair, item, dup, "Mixed", part, cust, ord, pcust, five, many;
 `
 
 func Test_本物の計画で原因の候補を挙げる(t *testing.T) {
@@ -92,6 +109,29 @@ func Test_本物の計画で原因の候補を挙げる(t *testing.T) {
 		{"多く見積もりすぎた結合", serial + hash, `SELECT count(*) FROM pair p JOIN item i ON i.a = p.a WHERE p.a + 0 >= 0 AND i.a + 1 = p.b - 50`, []string{"pairとitemの結合 0"}},
 		{"多く見積もりすぎたグループ化", serial, `SELECT id % 7, count(*) FROM pair GROUP BY id % 7`, []string{"pairのグループ化 7"}},
 		{"SELECT句で行を増やす", serial, `SELECT jsonb_array_elements(jsonb_agg(id)) FROM pair`, []string{"行を増やす関数の展開 100000"}},
+		{"客と注文の結合", serial + nested, `SELECT count(*) FROM cust c JOIN ord o ON o.cust_id = c.id WHERE c.kind = 1`, []string{"custとordの結合 30000"}},
+		{"パーティションに分かれた客と注文の結合", serial + nested,
+			`SELECT count(*) FROM pcust c JOIN ord o ON o.cust_id = c.id WHERE c.kind = 1`, []string{"pcust_1・pcust_2とordの結合 30000"}},
+		{"LATERALの中の集約は、結合の行数に表れない", serial + nested,
+			`SELECT * FROM cust c CROSS JOIN LATERAL (SELECT max(o.id) FROM ord o WHERE o.cust_id = c.id AND o.id > 0) x WHERE c.kind = 1`,
+			[]string{"ordの読み取り 10000"}},
+		{"小さいずれが積み重なる", serial + hash,
+			`SELECT count(*) FROM five x JOIN five y ON y.id = x.id WHERE x.a = 1 AND x.b = 1 AND y.a = 1 AND y.b = 1`,
+			[]string{"five(x)とfive(y)の結合 2000"}},
+		{"小さい区画のずれが積み重なる", serial, `SELECT count(*) FROM many WHERE a = 1 AND b = 1`, []string{"many_1・many_2・many_3ほか57表の読み取り 3000"}},
+		{"並列実行で、小さい表を1つのプロセスだけが読む", parallel + hash, `SELECT count(*) FROM part WHERE a = 1 AND b = 1`,
+			[]string{"part_1の読み取り 500", "part_2の読み取り 500"}},
+		{"並列実行のグループ数は、プロセスごとに数えない", parallel, `SELECT id % 7, count(*) FROM pair GROUP BY id % 7`, []string{"pairのグループ化 7"}},
+		{"NOT EXISTSは、相手のずれを挙げる", serial + hash,
+			`SELECT count(*) FROM item i WHERE NOT EXISTS (SELECT 1 FROM pair p WHERE p.id % 5000 + 1 = i.id AND p.a + 0 >= 0 AND p.b + 0 >= 0 AND p.a = p.b)`,
+			[]string{"pairの読み取り 100000"}},
+		{"row_numberでの上位の絞り込み", serial, `SELECT * FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM pair) s WHERE rn <= 20`, nil},
+		{"外側が0行なら、内側は読まれない", serial + hash,
+			`SELECT count(*) FROM pair p JOIN item i ON i.id = p.id WHERE p.a <> p.b`, []string{"pairの読み取り 0"}},
+		{"表を読まない値の一覧との結合", serial + nested,
+			`SELECT count(*) FROM (SELECT unnest('{1,2,3}'::int[]) AS id) k JOIN ord o ON o.cust_id = k.id`, []string{"ordの読み取り 10000"}},
+		{"大きく外れた再帰", serial, `WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 5000) SELECT count(*) FROM r`,
+			[]string{"rの読み取り 5000"}},
 		{"再帰", serial, `WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 50) SELECT count(*) FROM r`, nil},
 		{"UNION ALL", serial, `SELECT id FROM item UNION ALL SELECT id FROM pair`, nil},
 	} {

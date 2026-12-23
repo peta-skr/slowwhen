@@ -66,6 +66,35 @@ func TestCauses_打ち切ったら比較元の実測で補う(t *testing.T) {
 	}
 }
 
+func TestCauses_比較元のずれがずっと小さければ同じとは言わない(t *testing.T) {
+	got := Causes(table("a", 250, 5000), table("a", 1, 5000), true)
+	if len(got) != 1 || got[0].AlsoBase {
+		t.Errorf("Causes = %+v", got)
+	}
+}
+
+func TestCauses_自己結合では別名で区別して補う(t *testing.T) {
+	emp := func(alias string, est, actual float64) *Node {
+		n := table("emp", est, actual)
+		n.Alias = alias
+		return n
+	}
+	base := joined("Hash Join", 500, 500, emp("e", 50000, 50000), emp("m", 500, 500))
+	target := joined("Nested Loop", 1, -1, emp("m", 1, -1), emp("e", 50000, -1))
+	got := Causes(base, target, true)
+	if len(got) != 1 || got[0].Where != "emp(m)の読み取り" || got[0].Actual != 500 {
+		t.Errorf("Causes = %+v", got)
+	}
+}
+
+func TestCauses_比較先が後から絞り込むSQLなら補わない(t *testing.T) {
+	base := joined("Hash Join", 120, 120, table("a", 120, 120), table("b", 10, 10))
+	target := joined("Hash Join", 120000, -1, table("a", 120000, -1), table("b", 10, -1))
+	if got := Causes(base, target, false); len(got) != 0 {
+		t.Errorf("Causes = %+v", got)
+	}
+}
+
 func TestCauses_小さいずれや実行されなかったノードは挙げない(t *testing.T) {
 	never := table("b", 100000, 0)
 	never.ActualLoops = 0
@@ -107,6 +136,14 @@ func TestChanges(t *testing.T) {
 	want := []string{"結合方法 Hash Join → Nested Loop", "読み取り方法 b Seq Scan → Index Scan"}
 	if got := Changes(base, target); !reflect.DeepEqual(got, want) {
 		t.Errorf("Changes = %q", got)
+	}
+	other := table("a", 1, 1)
+	other.Type, other.Index = "Index Scan", "a_x"
+	composite := table("a", 1, 1)
+	composite.Type, composite.Index = "Index Scan", "a_x_y"
+	want = []string{"読み取り方法 a 索引a_x_y → 索引a_x"}
+	if got := Changes(composite, other); !reflect.DeepEqual(got, want) {
+		t.Errorf("索引の違い: Changes = %q", got)
 	}
 	if got := Changes(base, base); got != nil {
 		t.Errorf("同じ計画なのに Changes = %q", got)

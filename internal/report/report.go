@@ -16,7 +16,7 @@ import (
 
 const maxCauses = 3
 
-// Write は結果を書き出す。slowOnly なら、遅化しなかった値の行を省く。
+// Write は結果を書き出す。slowOnly なら、遅化しておらず、伝えることもない値の行を省く。
 func Write(w io.Writer, outs []compare.Outcome, slowOnly bool) error {
 	width := 0
 	for _, o := range outs {
@@ -32,7 +32,7 @@ func Write(w io.Writer, outs []compare.Outcome, slowOnly bool) error {
 			slow = append(slow, o.Label)
 		case isUnknown:
 			unknown = append(unknown, o.Label)
-		case slowOnly:
+		case slowOnly && !o.Unconfirmed:
 			continue
 		}
 		b.WriteString(o.Label + strings.Repeat(" ", width-displayWidth(o.Label)+2))
@@ -62,7 +62,7 @@ func line(o compare.Outcome) string {
 		return "実行エラー: " + o.Err.Error()
 	}
 	digits := 1 // 短い時間も読めるように、小さいほうに合わせて桁を増やす
-	for limit := 0.1; digits < 3 && min(o.Base, o.Target).Seconds() < limit; limit /= 10 {
+	for limit := 0.5; digits < 3 && min(o.Base, o.Target).Seconds() < limit; limit /= 10 {
 		digits++
 	}
 	s := duration(o.Base, o.BaseCut, digits) + " → " + duration(o.Target, o.TargetCut, digits)
@@ -76,6 +76,8 @@ func line(o compare.Outcome) string {
 		s += "  判定できない(両方とも打ち切り)"
 	case o.Verdict == judge.Unknown:
 		s += "  判定できない(比較元の時間に対して --timeout が短い)"
+	case o.Unconfirmed:
+		s += "  (2回とも遅いが、ばらつきが大きく確定できない。--runs を増やすと分かることがある)"
 	case o.Vanished:
 		s += "  (一度遅くなったが、再計測では再現せず)"
 	}
@@ -100,11 +102,11 @@ func writeDetail(b *strings.Builder, o compare.Outcome) {
 	switch {
 	case len(o.Causes) > 0:
 	case o.NoActuals:
-		b.WriteString("  原因の候補は見つからない(打ち切ったため、比較元の実測で補える範囲だけを調べた)\n")
+		b.WriteString("  原因の候補は見つからない(比較先を最後まで実行できず、比較元の実測で補える範囲だけを調べた)\n")
 	case len(o.Changes) > 0:
 		b.WriteString("  見積りが大きく外れた箇所はない\n")
 	default:
-		b.WriteString("  見積りが大きく外れた箇所はなく、実行計画も同じ(データ量やサーバーの状態の差かもしれない)\n")
+		b.WriteString("  見積りが大きく外れた箇所はなく、結合と読み取りの方法も同じ\n")
 	}
 	for _, c := range o.Changes {
 		fmt.Fprintf(b, "  計画の変化: %s\n", c)

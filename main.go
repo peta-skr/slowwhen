@@ -44,6 +44,7 @@ SQLの中では、値の入る場所を $1, $2, ... と書く。
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	context.AfterFunc(ctx, stop) // 2度目のCtrl-Cでは、後始末を待たずに終わる
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
@@ -155,7 +156,8 @@ func parseArgs(args []string, stderr io.Writer) (*config, error) {
 
 	switch {
 	case fs.NArg() > 0:
-		return nil, fmt.Errorf("余分な引数があります: %s", strings.Join(fs.Args(), " "))
+		// 引数はパスワードかもしれないので表示しない
+		return nil, fmt.Errorf("余分な引数が%d個あります。空白を含む値は引用符で囲んでください", fs.NArg())
 	case cfg.db == "" || sqlPath == "":
 		return nil, errors.New("--db と --sql を指定してください。使い方は slowwhen -h")
 	case (cfg.targetDB == "") == (targetPath == ""):
@@ -221,12 +223,15 @@ func casesFromFlag(s string) ([]compare.Case, error) {
 	if !ok || name == "" || list == "" {
 		return nil, errors.New("--param は 名前=値,値,... の形で指定してください")
 	}
-	values, err := csv.NewReader(strings.NewReader(list)).Read()
+	records, err := csv.NewReader(strings.NewReader(list)).ReadAll()
 	if err != nil {
 		return nil, fmt.Errorf("--param の値を読めません: %w", err)
 	}
+	if len(records) != 1 {
+		return nil, errors.New("--param の値は改行ではなくカンマで区切ってください")
+	}
 	var cases []compare.Case
-	for _, v := range values {
+	for _, v := range records[0] {
 		cases = append(cases, newCase([]string{name}, []string{v}))
 	}
 	return cases, nil

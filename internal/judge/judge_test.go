@@ -56,20 +56,22 @@ func TestMinRuns_最小の回数でも確定できる(t *testing.T) {
 
 func TestSuspect(t *testing.T) {
 	s := func(ts ...time.Duration) Side { return Side{Times: ts} }
-	cut := Side{Cut: true}
+	cut := Side{Times: times(rule.Timeout, 1), Cuts: 1}
 	for name, c := range map[string]struct {
 		round Round
 		want  Verdict
 	}{
-		"6倍":          {Round{s(900 * ms), s(5600 * ms)}, Slow},
-		"変化なし":        {Round{s(800 * ms), s(800 * ms)}, NotSlow},
-		"速くなった":       {Round{s(800 * ms), s(100 * ms)}, NotSlow},
-		"3倍だが差が2ミリ秒":  {Round{s(1 * ms), s(3 * ms)}, NotSlow},
-		"外れ値1つでは疑わない": {Round{s(100*ms, 101*ms, 102*ms), s(100*ms, 101*ms, 900*ms)}, NotSlow},
-		"比較先だけ打ち切り":   {Round{s(900 * ms), cut}, Slow},
-		"比較元だけ打ち切り":   {Round{cut, s(900 * ms)}, NotSlow},
-		"両方打ち切り":      {Round{cut, cut}, Unknown},
-		"比較元も打ち切りの寸前": {Round{s(29 * time.Second), cut}, Unknown},
+		"6倍":           {Round{s(900 * ms), s(5600 * ms)}, Slow},
+		"変化なし":         {Round{s(800 * ms), s(800 * ms)}, NotSlow},
+		"速くなった":        {Round{s(800 * ms), s(100 * ms)}, NotSlow},
+		"3倍だが差が2ミリ秒":   {Round{s(1 * ms), s(3 * ms)}, NotSlow},
+		"外れ値1つでは疑わない":  {Round{s(100*ms, 101*ms, 102*ms), s(100*ms, 101*ms, 900*ms)}, NotSlow},
+		"比較先だけ打ち切り":    {Round{s(900 * ms), cut}, Slow},
+		"比較元だけ打ち切り":    {Round{cut, s(900 * ms)}, NotSlow},
+		"両方打ち切り":       {Round{cut, cut}, Unknown},
+		"比較元も打ち切りの寸前":  {Round{s(29 * time.Second), cut}, Unknown},
+		"たまたま1回だけ打ち切り": {Round{s(100*ms, 101*ms, 102*ms), Side{Times: []time.Duration{100 * ms, 101 * ms, rule.Timeout}, Cuts: 1}}, NotSlow},
+		"比較元が1回だけ打ち切り": {Round{Side{Times: []time.Duration{100 * ms, 101 * ms, rule.Timeout}, Cuts: 1}, s(600*ms, 601*ms, 602*ms)}, Slow},
 	} {
 		if got := rule.Suspect(c.round); got != c.want {
 			t.Errorf("%s: Suspect = %v, 期待は %v", name, got, c.want)
@@ -80,16 +82,17 @@ func TestSuspect(t *testing.T) {
 func TestConfirm(t *testing.T) {
 	same := Side{Times: times(100*ms, 1, 1.1, .9, 1.05, .95)}
 	slow := Side{Times: times(600*ms, 1, 1.1, .9, 1.05, .95)}
+	cut := Side{Times: times(rule.Timeout, 1), Cuts: 1}
 	for name, c := range map[string]struct {
 		first, second Round
 		want          Verdict
 	}{
 		"2回とも遅い":       {Round{same, slow}, Round{same, slow}, Slow},
 		"1回目だけ遅い":      {Round{same, slow}, Round{same, same}, NotSlow},
-		"2回とも打ち切り":     {Round{same, Side{Cut: true}}, Round{same, Side{Cut: true}}, Slow},
-		"1回目だけ打ち切り":    {Round{same, Side{Cut: true}}, Round{same, same}, NotSlow},
-		"打ち切り寸前で揺れている": {Round{same, Side{Cut: true}}, Round{same, slow}, Slow},
-		"2回目は両方打ち切り":   {Round{same, slow}, Round{Side{Cut: true}, Side{Cut: true}}, Unknown},
+		"2回とも打ち切り":     {Round{same, cut}, Round{same, cut}, Slow},
+		"1回目だけ打ち切り":    {Round{same, cut}, Round{same, same}, NotSlow},
+		"打ち切り寸前で揺れている": {Round{same, cut}, Round{same, slow}, Slow},
+		"2回目は両方打ち切り":   {Round{same, slow}, Round{cut, cut}, Unknown},
 	} {
 		if got := rule.Confirm(c.first, c.second); got != c.want {
 			t.Errorf("%s: Confirm = %v, 期待は %v", name, got, c.want)
@@ -117,7 +120,12 @@ func Test_ばらつきだけでは遅化と判定しない(t *testing.T) {
 		side := func(k float64) Side {
 			s := Side{}
 			for range 5 {
-				s.Times = append(s.Times, time.Duration(max(.05, noise())*k*float64(500*ms)))
+				d := time.Duration(max(.05, noise()) * k * float64(500*ms))
+				if d >= rule.Timeout {
+					d = rule.Timeout
+					s.Cuts++
+				}
+				s.Times = append(s.Times, d)
 			}
 			return s
 		}
@@ -130,17 +138,22 @@ func Test_ばらつきだけでは遅化と判定しない(t *testing.T) {
 		}
 		return float64(n) / trials
 	}
-	for name, noise := range map[string]func() float64{
-		"±5%":           spike(0, 1),
-		"大きく揺れる":        logNormal(.6),
-		"2割が5倍に跳ねる":     spike(.2, 5),
-		"半分が3倍に跳ねる":     spike(.5, 3),
-		"0.1〜1倍で一様に揺れる": func() float64 { return .1 + .9*r.Float64() },
+	for name, c := range map[string]struct {
+		noise     func() float64
+		minDetect float64 // 6倍の遅化を見つけられる割合の下限
+	}{
+		"±5%":           {spike(0, 1), 1},
+		"大きく揺れる":        {logNormal(.6), .9},
+		"2割が5倍に跳ねる":     {spike(.2, 5), .85},
+		"半分が3倍に跳ねる":     {spike(.5, 3), .95},
+		"0.1〜1倍で一様に揺れる": {func() float64 { return .1 + .9*r.Float64() }, .9},
+		"20回に1回は時間切れ":   {spike(.05, 1000), .85},
+		"8回に1回は時間切れ":    {spike(.125, 1000), .6},
 	} {
-		if p := detect(noise, 1); p > .003 {
+		if p := detect(c.noise, 1); p > .003 {
 			t.Errorf("%s: 変化がないのに %.2f%% を遅化と判定した", name, p*100)
 		}
-		if p := detect(noise, 6); p < .8 {
+		if p := detect(c.noise, 6); p < c.minDetect {
 			t.Errorf("%s: 6倍の遅化を %.1f%% しか見つけられない", name, p*100)
 		}
 	}

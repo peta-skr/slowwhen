@@ -35,6 +35,7 @@ services:
 
   demo:
     build: .
+    pull_policy: build # コードを変えたら、次のデモに反映する
     profiles: [demo]
     entrypoint: ["/bin/sh", "/demo/run.sh"]
     volumes:

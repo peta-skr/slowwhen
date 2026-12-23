@@ -44,7 +44,7 @@ SQLでは、値の入る場所を `$1` と書きます。接続先は `postgres:
 パラメータが2つ以上あるときや値が多いときは、CSVで渡します。列の順に `$1`、`$2` へ入ります。
 
 ```sh
-psql --csv -c 'SELECT DISTINCT 区分, 店舗 FROM 注文' > values.csv
+psql --csv -P 'null=\N' -c 'SELECT DISTINCT 区分, 店舗 FROM 注文' > values.csv
 slowwhen --db "$接続先" --sql before.sql --target-sql after.sql --params-file values.csv
 ```
 
@@ -67,7 +67,7 @@ slowwhen --db "$接続先" --sql before.sql --target-sql after.sql --params-file
 - **書き込みはできません。** SELECT文だけを受け付け、読み取り専用トランザクションで実行し、必ずロールバックします。ただし、ほかの接続を切る関数や外部へ接続する関数までは防げません。権限の小さいユーザーで接続してください。
 - **時間は手元で測ります。** 結果の転送も含むので、2つのDBまでの通信速度が違うと、その差も入ります。
 - **値ごとに専用の計画で実行します。** アプリがプリペアド文の汎用計画で遅くなっている場合は再現しません。
-- **候補は見積りのずれだけです。** 索引の不足など、ほかの原因は「計画の変化」が手がかりになります。
+- **候補は見積りのずれだけです。** 索引がない、別の索引が使われたなど、ほかの原因は「計画の変化」が手がかりになります。結合の方法、表の読み取り方法、使った索引の違いを示します。
 
 ## 開発
 
@@ -77,7 +77,13 @@ docker compose run --rm test   # 合格条件を含む全テスト
 ./demo/reproduce.sh            # CLIを使わない再現。psqlだけで遅化と計画を見る
 ```
 
-PostgreSQL 14〜18で確かめています。版は `PG_VERSION=14 docker compose run --rm test` のように変えられます。
+PostgreSQL 14〜18で確かめています。版を変えるときは、前の版のデータを片付けてから起動します。
 
+```sh
+docker compose --profile '*' down -v
+PG_VERSION=14 docker compose run --rm test
+```
+
+- [段階ごとの読み方](docs/parts.md)。機能を1つずつ足したブランチがあります
 - [決めたことと理由](docs/decisions.md)
 - [RegreSQL・pgplanとの違い](docs/comparison.md)

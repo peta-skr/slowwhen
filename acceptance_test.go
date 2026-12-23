@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -222,25 +223,50 @@ func Test_時間がかかりすぎるSQLは打ち切る(t *testing.T) {
 
 func wantNotRunning(t *testing.T, db, comment string) {
 	t.Helper()
-	if n := queryDB(t, db, `SELECT count(*)::text FROM pg_stat_activity
-		WHERE state = 'active' AND query LIKE '%`+comment+`%' AND pid <> pg_backend_pid()`); n != "0" {
+	if n := running(t, db, comment); n != "0" {
 		t.Errorf("止めたはずのSQLが %s 件サーバーに残っている", n)
 	}
 }
 
+// running は、この注釈を含むSQLがサーバーでいくつ動いているかを返す。
+func running(t *testing.T, db, comment string) string {
+	t.Helper()
+	return queryDB(t, db, `SELECT count(*)::text FROM pg_stat_activity
+		WHERE state = 'active' AND query LIKE '%`+comment+`%' AND pid <> pg_backend_pid()`)
+}
+
 // Ctrl-Cで中断したとき、接続が切れるだけでSQLがサーバーに残ると、負荷をかけ続けてしまう。
+// 本物のシグナルで確かめるため、ビルドしたコマンドを動かす。
 func Test_中断するとサーバーのSQLも止まる(t *testing.T) {
 	base, _ := testDBs(t)
+	bin := filepath.Join(t.TempDir(), "slowwhen")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
 	stuck := sqlFile(t, "SELECT pg_sleep(600), $1::int /* 中断テスト */")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	var out, errOut bytes.Buffer
+	cmd := exec.Command(bin, "--db", base, "--sql", stuck, "--target-sql", stuck, "--param", "n=1", "--timeout", "5m")
+	var errOut bytes.Buffer
+	cmd.Stderr = &errOut
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill() })
+	for i := 0; running(t, base, "中断テスト") == "0"; i++ {
+		if i == 100 {
+			t.Fatal("SQLが始まらない")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
 	start := time.Now()
-	code := run(ctx, []string{"--db", base, "--sql", stuck, "--target-sql", stuck, "--param", "n=1"}, &out, &errOut)
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Wait()
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("中断してから終わるまでに時間がかかりすぎる: %s", d)
 	}
-	if code != 2 || !strings.Contains(errOut.String(), "中断しました") {
+	if code := cmd.ProcessState.ExitCode(); code != 2 || !strings.Contains(errOut.String(), "中断しました") {
 		t.Errorf("終了コード %d, %s", code, errOut.String())
 	}
 	wantNotRunning(t, base, "中断テスト")
@@ -252,4 +278,25 @@ func Test_打ち切った値でも原因候補を示す(t *testing.T) {
 	r := slowwhen(t, "--db", base, "--target-db", target, "--sql", beforeSQL, "--param", "区分=4", "--timeout", "350ms")
 	wantOnlySlow(t, r, "区分=4")
 	wantContains(t, r.stdout, "打ち切り", "原因候補: ", "見積り 1行 / 比較元での実際 48,000行")
+}
+
+// 値によってはエラーになるSQLでも、ほかの値は調べ終える。
+func Test_最初の値がエラーでも残りの値を調べる(t *testing.T) {
+	base, _ := testDBs(t)
+	sql := sqlFile(t, "SELECT count(*) FROM pg_class WHERE oid = $1::regclass")
+	r := slowwhen(t, "--db", base, "--target-db", base, "--sql", sql, "--param", "表=存在しない表,顧客,注文")
+	if r.code != 2 {
+		t.Errorf("終了コード = %d, 期待は 2(判定できない値がある)", r.code)
+	}
+	wantContains(t, r.stdout, "3件中0件が遅化", "判定できなかった値が1件: 表=存在しない表")
+}
+
+// アドバイザリロックはロールバックしても残る。放さないと、もう一方の接続が待たされて打ち切られる。
+func Test_アドバイザリロックを残さない(t *testing.T) {
+	base, _ := testDBs(t)
+	sql := sqlFile(t, "SELECT pg_advisory_lock(20240601), $1::int")
+	r := slowwhen(t, "--db", base, "--target-db", base, "--sql", sql, "--param", "n=1", "--timeout", "2s")
+	if r.code != 0 || strings.Contains(r.stdout, "打ち切り") {
+		t.Errorf("終了コード = %d, 期待は 0(遅化なし)", r.code)
+	}
 }
