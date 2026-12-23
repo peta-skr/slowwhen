@@ -6,7 +6,7 @@
 # 違いは、最後の一括取り込みのあとに統計を取り直したかどうかだけ。
 x-postgres: &postgres
   image: postgres:${PG_VERSION:-18}-bookworm
-  environment: &postgres-env
+  environment:
     POSTGRES_PASSWORD: demo
     POSTGRES_DB: demo
   shm_size: 256mb # 並列ハッシュ結合が既定の64MBを超えることがある
@@ -53,6 +53,7 @@ services:
       - go-cache:/root/.cache/go-build
       - go-mod:/go/pkg/mod
     environment:
+      GOFLAGS: -buildvcs=false # フォルダの持ち主がコンテナと違うと、gitの情報を読めずビルドに失敗する
       SLOWWHEN_TEST_BASE_DB: postgres://postgres:demo@db-base/demo
       SLOWWHEN_TEST_TARGET_DB: postgres://postgres:demo@db-target/demo
     # -p 1: 時間を測るテストが、ほかのパッケージのテストに邪魔されないようにする

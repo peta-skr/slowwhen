@@ -45,8 +45,8 @@ func TestPValue_既知の値(t *testing.T) {
 }
 
 func TestMinRuns_最小の回数でも確定できる(t *testing.T) {
-	round := Round{Base: Side{Times: times(ms*100, 1, 1.01, 1.02, 1.03)}, Target: Side{Times: times(ms*600, 1, 1.01, 1.02, 1.03)}}
-	if len(round.Base.Times) != MinRuns {
+	round := Round{Base: times(ms*100, 1, 1.01, 1.02, 1.03), Target: times(ms*600, 1, 1.01, 1.02, 1.03)}
+	if len(round.Base) != MinRuns {
 		t.Fatal("MinRuns が変わった")
 	}
 	if v := rule.Confirm(round, round); v != Slow {
@@ -55,8 +55,8 @@ func TestMinRuns_最小の回数でも確定できる(t *testing.T) {
 }
 
 func TestSuspect(t *testing.T) {
-	s := func(ts ...time.Duration) Side { return Side{Times: ts} }
-	cut := Side{Times: times(rule.Timeout, 1), Cuts: 1}
+	s := func(ts ...time.Duration) []time.Duration { return ts }
+	cut := s(rule.Timeout)
 	for name, c := range map[string]struct {
 		round Round
 		want  Verdict
@@ -70,8 +70,8 @@ func TestSuspect(t *testing.T) {
 		"比較元だけ打ち切り":    {Round{cut, s(900 * ms)}, NotSlow},
 		"両方打ち切り":       {Round{cut, cut}, Unknown},
 		"比較元も打ち切りの寸前":  {Round{s(29 * time.Second), cut}, Unknown},
-		"たまたま1回だけ打ち切り": {Round{s(100*ms, 101*ms, 102*ms), Side{Times: []time.Duration{100 * ms, 101 * ms, rule.Timeout}, Cuts: 1}}, NotSlow},
-		"比較元が1回だけ打ち切り": {Round{Side{Times: []time.Duration{100 * ms, 101 * ms, rule.Timeout}, Cuts: 1}, s(600*ms, 601*ms, 602*ms)}, Slow},
+		"たまたま1回だけ打ち切り": {Round{s(100*ms, 101*ms, 102*ms), s(100*ms, 101*ms, rule.Timeout)}, NotSlow},
+		"比較元が1回だけ打ち切り": {Round{s(100*ms, 101*ms, rule.Timeout), s(600*ms, 601*ms, 602*ms)}, Slow},
 	} {
 		if got := rule.Suspect(c.round); got != c.want {
 			t.Errorf("%s: Suspect = %v, 期待は %v", name, got, c.want)
@@ -80,9 +80,9 @@ func TestSuspect(t *testing.T) {
 }
 
 func TestConfirm(t *testing.T) {
-	same := Side{Times: times(100*ms, 1, 1.1, .9, 1.05, .95)}
-	slow := Side{Times: times(600*ms, 1, 1.1, .9, 1.05, .95)}
-	cut := Side{Times: times(rule.Timeout, 1), Cuts: 1}
+	same := times(100*ms, 1, 1.1, .9, 1.05, .95)
+	slow := times(600*ms, 1, 1.1, .9, 1.05, .95)
+	cut := times(rule.Timeout, 1, 1, 1, 1, 1)
 	for name, c := range map[string]struct {
 		first, second Round
 		want          Verdict
@@ -93,6 +93,7 @@ func TestConfirm(t *testing.T) {
 		"1回目だけ打ち切り":    {Round{same, cut}, Round{same, same}, NotSlow},
 		"打ち切り寸前で揺れている": {Round{same, cut}, Round{same, slow}, Slow},
 		"2回目は両方打ち切り":   {Round{same, slow}, Round{cut, cut}, Unknown},
+		"2回目は比較元が打ち切り": {Round{same, slow}, Round{cut, slow}, Unknown},
 	} {
 		if got := rule.Confirm(c.first, c.second); got != c.want {
 			t.Errorf("%s: Confirm = %v, 期待は %v", name, got, c.want)
@@ -117,17 +118,11 @@ func Test_ばらつきだけでは遅化と判定しない(t *testing.T) {
 	}
 	const trials = 4000
 	detect := func(noise func() float64, slowdown float64) float64 {
-		side := func(k float64) Side {
-			s := Side{}
+		side := func(k float64) (ts []time.Duration) {
 			for range 5 {
-				d := time.Duration(max(.05, noise()) * k * float64(500*ms))
-				if d >= rule.Timeout {
-					d = rule.Timeout
-					s.Cuts++
-				}
-				s.Times = append(s.Times, d)
+				ts = append(ts, time.Duration(max(.05, noise())*k*float64(500*ms)))
 			}
-			return s
+			return ts
 		}
 		n := 0
 		for range trials {
@@ -147,8 +142,6 @@ func Test_ばらつきだけでは遅化と判定しない(t *testing.T) {
 		"2割が5倍に跳ねる":     {spike(.2, 5), .85},
 		"半分が3倍に跳ねる":     {spike(.5, 3), .95},
 		"0.1〜1倍で一様に揺れる": {func() float64 { return .1 + .9*r.Float64() }, .9},
-		"20回に1回は時間切れ":   {spike(.05, 1000), .85},
-		"8回に1回は時間切れ":    {spike(.125, 1000), .6},
 	} {
 		if p := detect(c.noise, 1); p > .003 {
 			t.Errorf("%s: 変化がないのに %.2f%% を遅化と判定した", name, p*100)

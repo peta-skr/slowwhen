@@ -9,7 +9,7 @@
 | `part3-judge` | 何度も測り、遅化した値だけに印をつける | `internal/judge` `internal/compare` `internal/report` | 1, 2 |
 | `part4-cause` | 実行計画から、見積りが外れた箇所を示す | `internal/plan` | 3 |
 | `part5-precise-cause` | 並列実行や打ち切りでも、正しく示す | `internal/plan` | |
-| `part6-demo` | コマンド1つのデモ、CSVでの値の指定 | `Dockerfile` `demo/run.sh` | 6 |
+| `part6-demo` | コマンド1つのデモ、CSVでの値の指定、遅化した値だけの表示 | `Dockerfile` `demo/run.sh` `main.go` | 6 |
 
 合格条件の番号は次のとおり。1. 特定の値だけを報告する 2. ばらつきを遅化としない 3. 見積りが外れた箇所を示す 4. SELECTだけを読み取り専用で実行する 5. 長いSQLを打ち切る 6. コマンド1つでデモを試せる
 
@@ -28,7 +28,7 @@ git diff origin/part1-reproduce origin/part2-run-safely   # 足した分だけ�
 
 **part2。** `internal/pg/pg.go` の `readOnly` が中心。読み取り専用と時間制限を、どのSQLにも必ずかける。ここでは1回しか測らないので、同じSQLどうしを比べても時間は毎回変わる。その揺れがpart3の課題になる。
 
-**part3。** `internal/judge/judge.go` の `Suspect` と `Confirm` が中心。中央値だけで判定すると何が起きるかは、`judge_test.go` のばらつき方の一覧で分かる。
+**part3。** `internal/judge/judge.go` の `Suspect` と `Confirm` が中心。`judge_test.go` の `detect` から `rule.Confirm` の条件を外して `go test ./internal/judge` を動かすと、中央値だけで判定したときにどれだけ間違えるかが分かる。
 
 **part4。** `internal/plan/cause.go` の `find` が中心。計画を下からたどり、下のノードで挙げた分を差し引く。
 

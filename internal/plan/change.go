@@ -69,7 +69,7 @@ func (n *Node) indexes(name string) []string {
 		if n.Index != "" {
 			found = append(found, "索引"+n.Index)
 		}
-		for _, c := range n.Plans { // Bitmap Heap Scan の索引は子ノードにある
+		for _, c := range n.inputs() { // Bitmap Heap Scan の索引は子ノードにある
 			collect(c)
 		}
 	}

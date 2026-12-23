@@ -42,7 +42,7 @@ type Node struct {
 
 	Plans []*Node `json:"Plans"`
 
-	rows rows // analyzeが埋める
+	rows rows // annotateが埋める
 }
 
 // Parse は EXPLAIN (FORMAT JSON) の出力を読む。
@@ -96,11 +96,14 @@ func (n *Node) kind() kind {
 	case "Nested Loop", "Hash Join", "Merge Join":
 		return join
 	case "Aggregate", "Group", "Unique", "SetOp":
-		if n.PartialMode == "Partial" {
-			return other // 並列実行の途中の集計。グループ数はプロセスごとに重複する
+		if n.PartialMode == "Partial" || n.rows.perProcess {
+			return other // 途中の集計。グループ数はプロセスやパーティションごとに重複する
 		}
 		return aggregate
 	case "Append", "Merge Append":
+		if slices.ContainsFunc(n.inputs(), (*Node).partialAggregate) {
+			return other // 途中の集計を連結しただけで、表の読み取りではない
+		}
 		return appended
 	case "ProjectSet":
 		return expand
@@ -111,6 +114,14 @@ func (n *Node) kind() kind {
 		return scan
 	}
 	return other
+}
+
+// partialAggregate は、途中の集計か、それを並べ替えただけのノードかを返す。
+func (n *Node) partialAggregate() bool {
+	if n.Type == "Sort" && len(n.Plans) == 1 {
+		return n.Plans[0].partialAggregate()
+	}
+	return n.PartialMode == "Partial"
 }
 
 // source は、このノードが直接読む表などの名前を返す。

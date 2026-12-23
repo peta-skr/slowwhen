@@ -48,12 +48,15 @@ DO $$ BEGIN FOR d IN 1..60 LOOP
 	EXECUTE format('CREATE TABLE many_%s PARTITION OF many FOR VALUES IN (%s)', d, d);
 END LOOP; END $$;
 INSERT INTO many SELECT d, n % 20, n % 20 FROM generate_series(1, 60) d, generate_series(1, 1000) n;
+-- 種類1の親は3件だけだが、子が集中している。
+CREATE TABLE tree AS SELECT n AS id, CASE WHEN n <= 3 THEN 1 ELSE 2 END AS kind, CASE WHEN n <= 30000 THEN n % 3 + 1 ELSE n END AS parent FROM generate_series(1, 60000) n;
+CREATE INDEX ON tree (parent);
 CREATE INDEX ON ord (cust_id);
 CREATE INDEX ON five (id);
 CREATE INDEX ON pair (id);
 CREATE INDEX ON item (id);
 CREATE INDEX ON item (a);
-ANALYZE pair, item, dup, "Mixed", part, cust, ord, pcust, five, many;
+ANALYZE pair, item, dup, "Mixed", part, cust, ord, pcust, five, many, tree;
 `
 
 func Test_本物の計画で原因の候補を挙げる(t *testing.T) {
@@ -115,6 +118,12 @@ func Test_本物の計画で原因の候補を挙げる(t *testing.T) {
 		{"LATERALの中の集約は、結合の行数に表れない", serial + nested,
 			`SELECT * FROM cust c CROSS JOIN LATERAL (SELECT max(o.id) FROM ord o WHERE o.cust_id = c.id AND o.id > 0) x WHERE c.kind = 1`,
 			[]string{"ordの読み取り 10000"}},
+		{"同じ表を別名なしで2回読む", serial + nested,
+			`WITH a AS (SELECT * FROM tree WHERE kind = 1), b AS (SELECT * FROM tree) SELECT count(*) FROM a JOIN b ON b.parent = a.id`,
+			[]string{"treeとtree(tree_1)の結合 30000"}},
+		{"LATERALの中のウィンドウ関数は、行数を変えない", serial + nested,
+			`SELECT * FROM cust c CROSS JOIN LATERAL (SELECT o.id, row_number() OVER (ORDER BY o.id) FROM ord o WHERE o.cust_id = c.id) x WHERE c.kind = 1`,
+			[]string{"custとordの結合 30000"}},
 		{"小さいずれが積み重なる", serial + hash,
 			`SELECT count(*) FROM five x JOIN five y ON y.id = x.id WHERE x.a = 1 AND x.b = 1 AND y.a = 1 AND y.b = 1`,
 			[]string{"five(x)とfive(y)の結合 2000"}},
@@ -122,6 +131,7 @@ func Test_本物の計画で原因の候補を挙げる(t *testing.T) {
 		{"並列実行で、小さい表を1つのプロセスだけが読む", parallel + hash, `SELECT count(*) FROM part WHERE a = 1 AND b = 1`,
 			[]string{"part_1の読み取り 500", "part_2の読み取り 500"}},
 		{"並列実行のグループ数は、プロセスごとに数えない", parallel, `SELECT id % 7, count(*) FROM pair GROUP BY id % 7`, []string{"pairのグループ化 7"}},
+		{"並列実行のDISTINCTも、プロセスごとに数えない", parallel, `SELECT DISTINCT id % 7 FROM pair`, []string{"pairのグループ化 7"}},
 		{"NOT EXISTSは、相手のずれを挙げる", serial + hash,
 			`SELECT count(*) FROM item i WHERE NOT EXISTS (SELECT 1 FROM pair p WHERE p.id % 5000 + 1 = i.id AND p.a + 0 >= 0 AND p.b + 0 >= 0 AND p.a = p.b)`,
 			[]string{"pairの読み取り 100000"}},
@@ -136,7 +146,7 @@ func Test_本物の計画で原因の候補を挙げる(t *testing.T) {
 		{"UNION ALL", serial, `SELECT id FROM item UNION ALL SELECT id FROM pair`, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if strings.Contains(c.sql, "row_number") && strings.HasPrefix(conn.PgConn().ParameterStatus("server_version"), "14") {
+			if strings.HasPrefix(c.name, "row_number") && strings.HasPrefix(conn.PgConn().ParameterStatus("server_version"), "14") {
 				t.Skip("上位だけを読んで止まるのはPostgreSQL 15から。14では最後まで読むので、本当に見積りが外れる")
 			}
 			options := strings.ReplaceAll(url.PathEscape(c.options+"-c search_path=plan_test -c jit=off"), "=", "%3D")

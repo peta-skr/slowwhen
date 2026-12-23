@@ -3,7 +3,6 @@ package plan
 import (
 	"cmp"
 	"fmt"
-	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -33,6 +32,8 @@ type rows struct {
 	known    bool // actが分かっている
 	fromBase bool
 
+	perProcess bool // 並列実行の途中の集計。同じグループがプロセスごとに数えられる
+
 	early    bool // 途中で読むのをやめることがあり、actが少なくても見積りの誤りと言えない
 	rescan   bool // 同じ行を読み直すことがあり、actが多くても見積りの誤りと言えない
 	deferred bool // 外側の表の列で絞っている。ずれは、その表との結合のものとして扱う
@@ -52,7 +53,7 @@ func Causes(base, target *Node, sameSQL bool) []Cause {
 		borrowActuals(base, target, sameSQL)
 	}
 	names := displayNames(target)
-	baseNodes := comparable(base, sameSQL)
+	pairs := pairNodes(base, target, sameSQL)
 	type found struct {
 		Cause
 		size float64
@@ -64,7 +65,7 @@ func Causes(base, target *Node, sameSQL bool) []Cause {
 			Where:     describe(n, names),
 			Estimated: r.est, Actual: r.act, Loops: r.loops,
 			FromBase: r.fromBase,
-			AlsoBase: hasSameError(baseNodes[n.id(sameSQL)], n),
+			AlsoBase: hasSameError(pairs[n], n),
 		}, math.Abs(own)})
 	}}
 	eachRoot(target, func(root *Node) {
@@ -121,6 +122,7 @@ type parallel struct {
 }
 
 func annotateNode(n *Node, all []string, p parallel, early, rescan bool) {
+	n.rows = rows{} // kindが前の結果に左右されないようにする
 	r := rows{est: n.PlanRows, early: early, rescan: rescan, loops: n.ActualLoops}
 	if n.ActualRows != nil && n.ActualLoops > 0 {
 		r.known, r.act = true, *n.ActualRows
@@ -132,11 +134,16 @@ func annotateNode(n *Node, all []string, p parallel, early, rescan bool) {
 			r.act *= n.ActualLoops / p.execs
 			r.loops = p.execs
 		}
+		r.perProcess = n.kind() == aggregate
 	}
 	own := n.aliases()
 	switch n.Type {
-	case "Aggregate", "Group", "Unique", "Limit", "WindowAgg":
+	case "Aggregate", "Group", "Unique", "Limit":
 		all = own // 行数がここで変わるので、下のずれは外側の結合まで伝わらない
+	case "WindowAgg":
+		if n.RunCondition != "" {
+			all = own
+		}
 	}
 	r.deferred = n.refersTo(outside(all, own))
 	n.rows = r
@@ -150,8 +157,8 @@ func annotateNode(n *Node, all []string, p parallel, early, rescan bool) {
 		switch n.Type {
 		case "Limit":
 			e = true
-		case "WindowAgg": // row_number() <= 10 のような条件は、LIMITと同じように働く
-			e = early || n.RunCondition != ""
+		case "WindowAgg":
+			e = early || n.stoppedEarly()
 		case "Sort", "Hash": // 入力を最後まで読む
 			e = false
 		case "Aggregate":
@@ -167,15 +174,32 @@ func annotateNode(n *Node, all []string, p parallel, early, rescan bool) {
 	}
 }
 
+// stoppedEarly は、row_number() <= 10 のような条件が、LIMITと同じように入力を途中で止めたかを返す。
+// PARTITION BY があると最後まで読む。計画には出ない版があるので、読んだ行数で見分ける。
+func (n *Node) stoppedEarly() bool {
+	in := n.inputs()
+	if n.RunCondition == "" || len(in) != 1 {
+		return false
+	}
+	out, read := n.ActualRows, in[0].ActualRows
+	return out == nil || read == nil || *read <= *out+1 // 条件を外れた最初の行で止まる
+}
+
 // outside は、all のうち own にない別名を返す。
-// パーティションに分かれた表は c_1, c_2 という別名で読まれるが、条件には元の c が出るので、それも加える。
+//
+// パーティションに分かれた表 c は c_1, c_2 という別名で読まれるが、条件には元の c が出ることがある。
+// そこで c も加える。ただし、同じ表を2回読むときにも c と c_1 という別名が付くので、c が別にあれば区別する。
 func outside(all, own []string) []string {
+	parents := map[string]bool{} // own がそのパーティションである表
+	for _, o := range own {
+		if p := partitionSuffix.ReplaceAllString(o, ""); !slices.Contains(all, p) {
+			parents[p] = true
+		}
+	}
 	var out []string
 	for _, a := range all {
 		for _, name := range []string{a, partitionSuffix.ReplaceAllString(a, "")} {
-			if !slices.Contains(own, name) && !slices.ContainsFunc(own, func(o string) bool {
-				return partitionSuffix.ReplaceAllString(o, "") == name
-			}) {
+			if !slices.Contains(own, name) && !parents[name] {
 				out = append(out, name)
 			}
 		}
@@ -200,13 +224,13 @@ func (n *Node) partial() bool {
 	return len(in) > 0 && in[0].partial()
 }
 
-// errorOf は、見積りに対する実際の比の常用対数。正なら実際のほうが多い。
+// ratio は、見積りに対する実際の比の常用対数。正なら実際のほうが多い。
+func (r rows) ratio() float64 { return math.Log10(max(r.act, 1) / max(r.est, 1)) }
+
+// errorOf は、見積りの誤りと言える分だけの ratio を返す。
 func (r rows) errorOf() float64 {
-	if !r.known {
-		return 0
-	}
-	e := math.Log10(max(r.act, 1) / max(r.est, 1))
-	if e < 0 && r.early || e > 0 && r.rescan {
+	e := r.ratio()
+	if !r.known || e < 0 && r.early || e > 0 && r.rescan {
 		return 0
 	}
 	return e
@@ -224,14 +248,8 @@ type finder struct {
 
 // find は、ずれが生じたノードごとに report を呼び、すでに挙げたずれのうち、
 // このノードの行数に響いている分を返す。
-// 結合の見積りは入力の行数の積に比例するので、対数で足せば響いた分が分かる。
 func (f *finder) find(n *Node) float64 {
-	explained := f.ctes[n.CTE]
-	if n.Type != "Bitmap Heap Scan" {
-		for _, c := range n.inputs() {
-			explained += f.find(c)
-		}
-	}
+	explained, excluded := f.fromInputs(n)
 	if !n.rows.known || n.rows.deferred {
 		return explained
 	}
@@ -240,33 +258,80 @@ func (f *finder) find(n *Node) float64 {
 		return explained // 行数を変えない。読み直しの分が数に入ることがある
 	}
 	e := n.rows.errorOf()
+	if e*excluded < 0 {
+		return e // NOT EXISTS の相手が見積りより多ければ結果は減り、少なければ増える。すでに挙げたそのずれが原因
+	}
 	own := e - explained
-	// NOT EXISTS は、相手が見積りより多いほど結果が減る。相手のずれを挙げてあれば、それが原因
-	antiExplained := strings.Contains(n.JoinType, "Anti") && explained != 0
-	if n.kind() != other && !antiExplained && n.rows.large(e) && n.rows.large(own) && (e > 0) == (own > 0) {
+	if n.kind() != other && n.rows.large(e) && n.rows.large(own) && (e > 0) == (own > 0) {
 		f.report(n, own)
 		return e
 	}
-	return max(min(e, 0), min(explained, max(e, 0))) // 0からeの間に収める
+	ratio := n.rows.ratio()
+	return max(min(ratio, 0), min(explained, max(ratio, 0))) // 実際に響いた分なので、0からratioの間に収める
 }
 
-// comparable は、別の計画のノードと行数を比べてよいノードを、種類と表の組み合わせで引けるようにする。
-// どれと比べるか決められない組み合わせは除く。
-func comparable(top *Node, sameSQL bool) map[string]*Node {
-	m := map[string]*Node{}
-	count := map[string]int{}
+// fromInputs は、入力の側ですでに挙げたずれを、このノードの行数への響き方に直して返す。
+// excluded は、NOT EXISTS の相手の側の分。
+func (f *finder) fromInputs(n *Node) (explained, excluded float64) {
+	if n.Type == "Bitmap Heap Scan" {
+		return 0, 0
+	}
+	in := n.inputs()
+	if n.kind() == appended { // 連結では行数を足す
+		var est, corrected float64
+		for _, c := range in {
+			e := f.find(c)
+			est += max(c.rows.est, 1)
+			corrected += max(c.rows.est, 1) * math.Pow(10, e)
+		}
+		if est == 0 {
+			return 0, 0
+		}
+		return math.Log10(corrected / est), 0
+	}
+	explained = f.ctes[n.CTE]
+	for i, c := range in {
+		e := f.find(c)
+		if n.JoinType == "Anti" && i == 1 || n.JoinType == "Right Anti" && i == 0 {
+			excluded = e
+			continue
+		}
+		explained += e // 結合の見積りは入力の行数の積に比例するので、対数なら足し算になる
+	}
+	return explained, excluded
+}
+
+// pairNodes は、target の各ノードに、同じ種類で同じ表の組み合わせを読む base のノードを対応させる。
+// どれと比べるか決められないノードは除く。
+func pairNodes(base, target *Node, sameSQL bool) map[*Node]*Node {
+	bs, ts := base.byID(sameSQL), target.byID(sameSQL)
+	pairs := map[*Node]*Node{}
+	for id, t := range ts {
+		b := bs[id]
+		// 集約の上の集約のように、同じ組み合わせが重なることがある。同じSQLなら、上から順に対応する
+		if len(b) != len(t) || len(t) > 1 && !sameSQL {
+			continue
+		}
+		for i := range t {
+			pairs[t[i]] = b[i]
+		}
+	}
+	return pairs
+}
+
+// byID は、行数を比べてよいノードを、種類と表の組み合わせごとに集める。
+func (n *Node) byID(sameSQL bool) map[string][]*Node {
+	m := map[string][]*Node{}
 	var walk func(*Node)
 	walk = func(n *Node) {
 		if n.kind() != other && !n.rows.deferred {
-			m[n.id(sameSQL)] = n
-			count[n.id(sameSQL)]++
+			m[n.id(sameSQL)] = append(m[n.id(sameSQL)], n)
 		}
 		for _, c := range n.Plans {
 			walk(c)
 		}
 	}
-	walk(top)
-	maps.DeleteFunc(m, func(id string, _ *Node) bool { return count[id] > 1 })
+	walk(n)
 	return m
 }
 
@@ -289,11 +354,9 @@ func hasSameError(b, n *Node) bool {
 
 // borrowActuals は、打ち切った計画の実測を、比較元の実測で補う。
 func borrowActuals(base, target *Node, sameSQL bool) {
-	actuals := comparable(base, sameSQL)
 	whole := target.key(sameSQL)
-	for id, t := range comparable(target, sameSQL) {
-		b := actuals[id]
-		if b == nil || !b.rows.known || b.rows.early || b.rows.rescan {
+	for t, b := range pairNodes(base, target, sameSQL) {
+		if !b.rows.known || b.rows.early || b.rows.rescan {
 			continue
 		}
 		// SQLが違うと、途中の絞り込みも違う。比べられるのは、全部の表を読み終えた結果だけ。

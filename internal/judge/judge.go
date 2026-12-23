@@ -28,18 +28,9 @@ const (
 	MaxRuns = 50
 )
 
-// Side は、片側を1ラウンド測った結果。
-// 時間切れで打ち切った回は、上限の時間がかかったものとしてTimesに入れ、Cutsにも数える。
-type Side struct {
-	Times []time.Duration
-	Cuts  int
-}
-
-// NeverFinished は、測ったどの回も時間内に終わらなかったかを返す。
-func (s Side) NeverFinished() bool { return s.Cuts > 0 && s.Cuts == len(s.Times) }
-
-// Round は、比較元と比較先を交互に測った1ラウンド分。
-type Round struct{ Base, Target Side }
+// Round は、比較元と比較先を交互に測った1ラウンド分の実行時間。
+// 時間切れで打ち切った回は、上限の時間がかかったものとして入れる。
+type Round struct{ Base, Target []time.Duration }
 
 // Rule は遅化とみなす差の大きさ。
 type Rule struct {
@@ -49,8 +40,8 @@ type Rule struct {
 }
 
 // Typical は代表的な実行時間を返す。cut なら上限の時間で、実際はそれ以上かかる。
-func (r Rule) Typical(s Side) (d time.Duration, cut bool) {
-	m := Median(s.Times)
+func (r Rule) Typical(times []time.Duration) (d time.Duration, cut bool) {
+	m := Median(times)
 	if m >= r.Timeout {
 		return r.Timeout, true
 	}
@@ -77,31 +68,25 @@ func (r Rule) Suspect(m Round) Verdict {
 
 // Confirm は、Suspectが遅化とした値を測り直した結果と合わせて確定する。
 func (r Rule) Confirm(first, second Round) Verdict {
+	if _, cut := r.Typical(second.Base); cut {
+		return Unknown // 1回目は終わった比較元が、今度は終わらない。測り直しになっていない
+	}
 	if v := r.Suspect(second); v != Slow {
 		return v
 	}
-	if first.Target.NeverFinished() && second.Target.NeverFinished() {
-		return Slow // 比較元は終わるのに、比較先は時間を置いても一度も終わらない
-	}
-	base := slices.Concat(first.Base.Times, second.Base.Times)
-	target := slices.Concat(first.Target.Times, second.Target.Times)
-	if PValue(base, target) > MaxP {
+	if PValue(slices.Concat(first.Base, second.Base), slices.Concat(first.Target, second.Target)) > MaxP {
 		return NotSlow
 	}
 	return Slow
 }
 
-// Median は中央値を返す。空なら0。
+// Median は中央値を返す。偶数個なら、真ん中の2つの小さいほう。空なら0。
+// 平均にしないのは、普通に終わった回と打ち切った回が半々のとき、どちらでもない時間になるため。
 func Median(ts []time.Duration) time.Duration {
 	if len(ts) == 0 {
 		return 0
 	}
-	s := slices.Sorted(slices.Values(ts))
-	m := len(s) / 2
-	if len(s)%2 == 1 {
-		return s[m]
-	}
-	return (s[m-1] + s[m]) / 2
+	return slices.Sorted(slices.Values(ts))[(len(ts)-1)/2]
 }
 
 // PValue は片側のマン・ホイットニー検定の正確なp値を返す。

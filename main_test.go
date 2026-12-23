@@ -87,6 +87,7 @@ func Test_エラーにパスワードを出さない(t *testing.T) {
 		{"postgres://app:s3cret%zz@db.invalid/demo"},
 		{"postgres://app:s3cret@db.invalid:port/demo"},
 		{"postgres://app:s3cret@db.invalid/demo?sslmode=bad"},
+		{"postgresql+psycopg://app:s3cret@db.invalid/demo?sslmode=require"},
 		{"host=db.invalid port=x password=s3cret"},
 		{"host=db.invalid", "password=s3cret"}, // 引用符で囲み忘れた
 	} {

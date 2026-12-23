@@ -3,6 +3,7 @@ package compare
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
@@ -106,8 +107,8 @@ func TestRun_打ち切った側はくり返さない(t *testing.T) {
 			n++
 		}
 	}
-	if n != 3 { // 準備、1回目の計測、測り直し
-		t.Errorf("時間切れを%d回待った。期待は3回", n)
+	if n != 4 { // 準備と1回目を、測り直しでももう一度
+		t.Errorf("時間切れを%d回待った。期待は4回", n)
 	}
 	if last := log[len(log)-1]; last != "先1の計画" {
 		t.Errorf("打ち切った側の計画を実行して取ろうとした: %s", last)
@@ -165,6 +166,67 @@ func TestRun_たまたまの時間切れでは測るのをやめない(t *testin
 	}
 	if last := log[len(log)-1]; last != "先1の計画(実測)" {
 		t.Errorf("終わるSQLなのに、計画の実測を取らなかった: %s", last)
+	}
+}
+
+// たまに固まるSQLでも、変化がなければ遅化とせず、6倍の遅化は見つける。乱数の種は固定している。
+func TestRun_たまに固まるSQLでの誤りの割合(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	const trials = 4000
+	for _, c := range []struct{ hang, minDetect float64 }{{.05, .85}, {.1, .65}} {
+		detect := func(slowdown float64) float64 {
+			query := func(k float64) func(string, int) (time.Duration, error) {
+				return func(string, int) (time.Duration, error) {
+					if r.Float64() < c.hang {
+						return -1, nil
+					}
+					return time.Duration(k * (1 + .05*r.NormFloat64()) * float64(100*ms)), nil
+				}
+			}
+			n := 0
+			for range trials {
+				outs, _, err := runFake(t, "1", query(1), query(slowdown))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if outs[0].Verdict == judge.Slow {
+					n++
+				}
+			}
+			return float64(n) / trials
+		}
+		same, slow := detect(1), detect(6)
+		t.Logf("固まる割合%.0f%%: 誤って遅化 %.2f%%、6倍の遅化を発見 %.1f%%", c.hang*100, same*100, slow*100)
+		if same > .003 || slow < c.minDetect {
+			t.Error("誤りが多すぎる")
+		}
+	}
+}
+
+func TestRun_測り直しで比較元が止まったら_再現しないとは言わない(t *testing.T) {
+	base := func(_ string, call int) (time.Duration, error) {
+		if call > 6 { // 測り直しから
+			return -1, nil
+		}
+		return 100 * ms, nil
+	}
+	for name, target := range map[string]func(string, int) (time.Duration, error){"遅いまま": steady(600 * ms), "終わらない": steady(-1)} {
+		outs, _, err := runFake(t, "1", base, target)
+		if err != nil || outs[0].Verdict != judge.Unknown || !outs[0].RetestCut || outs[0].BaseCut || outs[0].Vanished {
+			t.Errorf("%s: %+v, %v", name, outs, err)
+		}
+	}
+}
+
+func TestRun_途中から終わらなくなっても遅化とする(t *testing.T) {
+	outs, _, err := runFake(t, "1", steady(100*ms), func(_ string, call int) (time.Duration, error) {
+		if call <= 2 {
+			return 100 * ms, nil
+		}
+		return -1, nil
+	})
+	if err != nil || outs[0].Verdict != judge.Slow || !outs[0].TargetCut {
+		t.Errorf("結果 = %+v, %v", outs, err)
 	}
 }
 

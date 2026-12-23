@@ -34,6 +34,13 @@ type Client struct {
 	timeout time.Duration
 }
 
+// otherURL は、postgresql+psycopg:// のように、ほかの道具だけが読めるURLかを返す。
+// pgconnは key=value 形式とみなし、パスワードを含む文字列を設定の名前としてサーバーへ送ってしまう。
+func otherURL(connString string) bool {
+	scheme, _, ok := strings.Cut(strings.TrimSpace(connString), "://")
+	return ok && !strings.ContainsAny(scheme, " =") && scheme != "postgres" && scheme != "postgresql"
+}
+
 // Connect は接続する。connString にはURLか key=value 形式を渡す。
 // パスワードはPGPASSWORDや~/.pgpassからも読まれる。
 func Connect(ctx context.Context, connString string, timeout time.Duration) (*Client, error) {
@@ -43,7 +50,7 @@ func Connect(ctx context.Context, connString string, timeout time.Duration) (*Cl
 	switch {
 	case errors.As(err, &pathErr): // 証明書などのファイルを読めない
 		return nil, fmt.Errorf("接続先の設定を読めません: %w", pathErr)
-	case err != nil || strings.ContainsAny(cfg.Host+cfg.Database, "@"):
+	case err != nil || strings.Contains(cfg.Host+cfg.Database, "@") || otherURL(connString):
 		return nil, errors.New("接続先を読めません。postgres://ユーザー@ホスト/DB名 か key=value の形で指定してください。" +
 			"URLの中のパスワードの記号は、@ を %40 のように書き換えてください")
 	}

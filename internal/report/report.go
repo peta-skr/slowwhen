@@ -23,7 +23,7 @@ func Write(w io.Writer, outs []compare.Outcome, slowOnly bool) error {
 		width = max(width, displayWidth(o.Label))
 	}
 	var b strings.Builder
-	var slow, unknown []string
+	var slow, unknown, unconfirmed []string
 	for _, o := range outs {
 		isSlow := o.Err == nil && o.Verdict == judge.Slow
 		isUnknown := o.Err != nil || o.Verdict == judge.Unknown
@@ -32,7 +32,9 @@ func Write(w io.Writer, outs []compare.Outcome, slowOnly bool) error {
 			slow = append(slow, o.Label)
 		case isUnknown:
 			unknown = append(unknown, o.Label)
-		case slowOnly && !o.Unconfirmed:
+		case o.Unconfirmed:
+			unconfirmed = append(unconfirmed, o.Label)
+		case slowOnly:
 			continue
 		}
 		b.WriteString(o.Label + strings.Repeat(" ", width-displayWidth(o.Label)+2))
@@ -49,6 +51,9 @@ func Write(w io.Writer, outs []compare.Outcome, slowOnly bool) error {
 	b.WriteString("\n")
 	if len(unknown) > 0 {
 		fmt.Fprintf(&b, "判定できなかった値が%d件: %s\n", len(unknown), strings.Join(unknown, " / "))
+	}
+	if len(unconfirmed) > 0 {
+		fmt.Fprintf(&b, "遅化と確定できなかった値が%d件: %s\n", len(unconfirmed), strings.Join(unconfirmed, " / "))
 	}
 	if len(outs) > 1 && len(slow) == len(outs) {
 		b.WriteString("全部の値が遅化しています。値による差ではなく、サーバーの性能や負荷の差かもしれません\n")
@@ -72,6 +77,8 @@ func line(o compare.Outcome) string {
 		if !o.TargetCut {
 			s += fmt.Sprintf(" (%.1f倍)", float64(o.Target)/float64(o.Base))
 		}
+	case o.RetestCut:
+		s += "  判定できない(測り直しでは、比較元も打ち切りになった)"
 	case o.Verdict == judge.Unknown && o.BaseCut:
 		s += "  判定できない(両方とも打ち切り)"
 	case o.Verdict == judge.Unknown:

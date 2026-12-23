@@ -46,6 +46,7 @@ type Outcome struct {
 	TargetRows         int64
 	Vanished           bool // 1回目は遅かったが、測り直すと再現しなかった
 	Unconfirmed        bool // 2回とも遅かったが、ばらつきが大きく確定できない
+	RetestCut          bool // 測り直しで比較元が打ち切りになり、比べられなかった
 
 	// 以下は Verdict が Slow のときだけ入る
 	Causes    []plan.Cause
@@ -108,39 +109,33 @@ type measurement struct {
 	err          error
 }
 
-// track は、ラウンドをまたいで片側について覚えておくこと。
+// track は、測りながら片側について覚えておくこと。
 type track struct {
-	rows  int64
-	stuck int // 準備も含めて、続けて時間切れになった回数
+	rows     int64
+	finished bool // いまのラウンドで、準備も含めて一度でも時間内に終わった
 }
-
-// hopeless は、もう測っても終わらないとみなすかを返す。
-// 1度の時間切れは、たまたま待たされただけかもしれないので、2度続くまでは測る。
-func (t track) hopeless() bool { return t.stuck >= 2 }
 
 func (c *measurement) outcome(rule judge.Rule) Outcome {
 	o := Outcome{Label: c.Label, Err: c.err, Verdict: c.verdict, BaseRows: c.base.rows, TargetRows: c.target.rows}
 	if c.err != nil {
 		return o
 	}
-	o.Base, o.BaseCut = rule.Typical(c.all(func(r judge.Round) judge.Side { return r.Base }))
-	o.Target, o.TargetCut = rule.Typical(c.all(func(r judge.Round) judge.Side { return r.Target }))
-	if len(c.rounds) == 2 && c.verdict == judge.NotSlow {
-		o.Unconfirmed = rule.Suspect(c.rounds[1]) == judge.Slow
-		o.Vanished = !o.Unconfirmed
+	var base, target []time.Duration
+	for _, r := range c.rounds {
+		base, target = append(base, r.Base...), append(target, r.Target...)
+	}
+	o.Base, o.BaseCut = rule.Typical(base)
+	o.Target, o.TargetCut = rule.Typical(target)
+	if len(c.rounds) == 2 {
+		switch again := c.rounds[1]; c.verdict {
+		case judge.NotSlow:
+			o.Unconfirmed = rule.Suspect(again) == judge.Slow
+			o.Vanished = !o.Unconfirmed
+		case judge.Unknown:
+			_, o.RetestCut = rule.Typical(again.Base)
+		}
 	}
 	return o
-}
-
-// all は、両ラウンドを合わせた片側の結果を返す。
-func (c *measurement) all(side func(judge.Round) judge.Side) judge.Side {
-	var all judge.Side
-	for _, r := range c.rounds {
-		s := side(r)
-		all.Times = append(all.Times, s.Times...)
-		all.Cuts += s.Cuts
-	}
-	return all
 }
 
 type measurer struct {
@@ -153,6 +148,7 @@ type measurer struct {
 func (m *measurer) round(ctx context.Context, cs []*measurement, title string) error {
 	for _, c := range cs {
 		c.rounds = append(c.rounds, judge.Round{})
+		c.base.finished, c.target.finished = false, false
 	}
 	for i := range m.opt.Runs + 1 { // 最初の1周はキャッシュを温めるためで、結果は使わない
 		if i == 0 {
@@ -171,11 +167,14 @@ func (m *measurer) round(ctx context.Context, cs []*measurement, title string) e
 
 // pair は、1つの値で両側を1回ずつ測る。先に測る側は毎回入れ替える。
 func (m *measurer) pair(ctx context.Context, c *measurement, i int) error {
+	if c.err != nil {
+		return nil
+	}
 	r := &c.rounds[len(c.rounds)-1]
 	sides := []struct {
 		name  string
 		q     Query
-		side  *judge.Side
+		times *[]time.Duration
 		track *track
 	}{
 		{"比較元", m.base, &r.Base, &c.base},
@@ -186,12 +185,13 @@ func (m *measurer) pair(ctx context.Context, c *measurement, i int) error {
 	}
 	for _, s := range sides {
 		switch {
-		case c.err != nil:
-			return nil
-		case s.track.hopeless() && (i == 0 || s.side.NeverFinished()):
-			continue // 終わらないSQLは、1ラウンドに1度だけ確かめる
-		case c.base.hopeless() && r.Base.NeverFinished() && len(r.Target.Times) > 0:
-			continue // 比較元が終わらないなら遅化とは言えないので、比較先は1回測れば足りる
+		case i >= 2 && !s.track.finished:
+			// 準備と1回目が続けて時間切れになった。残りも終わらないものとして数え、待たない。
+			// 1度だけなら、ロックなどでたまたま待たされたのかもしれないので測り続ける。
+			*s.times = append(*s.times, m.opt.Rule.Timeout)
+			continue
+		case i >= 2 && !c.base.finished:
+			continue // 比較元が終わらないなら遅化とは言えないので、比較先はもう測らない
 		}
 		elapsed, rows, err := s.q.Run(ctx, c.Args)
 		var fatal *pg.FatalError
@@ -199,19 +199,16 @@ func (m *measurer) pair(ctx context.Context, c *measurement, i int) error {
 		case errors.As(err, &fatal):
 			return fmt.Errorf("%s: %s: %w", s.name, c.Label, err)
 		case errors.Is(err, pg.ErrTimeout):
-			s.track.stuck++
-			if i > 0 {
-				s.side.Times = append(s.side.Times, m.opt.Rule.Timeout)
-				s.side.Cuts++
-			}
+			elapsed = m.opt.Rule.Timeout
 		case err != nil:
 			c.err = fmt.Errorf("%s: %w", s.name, err)
+			return nil
 		default:
-			s.track.stuck = 0
+			s.track.finished = true
 			s.track.rows = rows
-			if i > 0 {
-				s.side.Times = append(s.side.Times, elapsed)
-			}
+		}
+		if i > 0 {
+			*s.times = append(*s.times, elapsed)
 		}
 	}
 	return nil
@@ -220,7 +217,7 @@ func (m *measurer) pair(ctx context.Context, c *measurement, i int) error {
 // explain は、遅化した値の実行計画を両側で取り、原因の候補を求める。
 func (m *measurer) explain(ctx context.Context, c *measurement, o *Outcome) error {
 	get := func(q Query, t track) (*plan.Node, error) {
-		if !t.hopeless() {
+		if t.finished {
 			p, err := q.Explain(ctx, c.Args, true)
 			if !errors.Is(err, pg.ErrTimeout) {
 				return p, err

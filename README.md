@@ -34,10 +34,10 @@ docker compose run --rm demo
 
 ```sh
 # 2つのDBを比べる
-slowwhen --db "$比較元" --target-db "$比較先" --sql query.sql --param 区分=1,2,3,4
+slowwhen --db "$BASE_DB" --target-db "$TARGET_DB" --sql query.sql --param 区分=1,2,3,4
 
 # 変更前後のSQLを比べる
-slowwhen --db "$接続先" --sql before.sql --target-sql after.sql --param 区分=1,2,3,4
+slowwhen --db "$DB" --sql before.sql --target-sql after.sql --param 区分=1,2,3,4
 ```
 
 SQLでは、値の入る場所を `$1` と書きます。接続先は `postgres://ユーザー@ホスト/DB名` の形です。パスワードは環境変数 `PGPASSWORD` か `~/.pgpass` で渡せます。
@@ -46,7 +46,7 @@ SQLでは、値の入る場所を `$1` と書きます。接続先は `postgres:
 
 ```sh
 psql --csv -P 'null=\N' -c 'SELECT DISTINCT 区分, 店舗 FROM 注文' > values.csv
-slowwhen --db "$接続先" --sql before.sql --target-sql after.sql --params-file values.csv
+slowwhen --db "$DB" --sql before.sql --target-sql after.sql --params-file values.csv
 ```
 
 - 配列は `--param '区分="{1,4}","{2,3}"'` のように書きます。SQL側は `区分 = ANY($1)` です。
@@ -60,7 +60,7 @@ slowwhen --db "$接続先" --sql before.sql --target-sql after.sql --params-file
 | `--min-diff` | 10ms | 遅化とみなす最小の差 |
 | `--slow-only` | なし | 遅化しなかった値の行を省く |
 
-終了コードは、0が遅化なし、1が遅化あり、2がエラーまたは判定できない値ありです。
+終了コードは、0が遅化なし、1が遅化あり、2がエラーまたは判定できない値ありです。2回とも遅いのにばらつきが大きくて確定できない値は、終了コードには含めず、最後の行に「遅化と確定できなかった値」として示します。
 
 ## 知っておくこと
 

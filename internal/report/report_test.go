@@ -25,6 +25,7 @@ func TestWrite(t *testing.T) {
 		{Label: "区分=x", Err: errors.New("型が違う")},
 		{Label: "区分=12", Base: 100 * ms, Target: 110 * ms, Vanished: true},
 		{Label: "区分=13", Base: 500 * ms, Target: 1500 * ms, Unconfirmed: true},
+		{Label: "区分=14", Base: 500 * ms, Target: 1500 * ms, Verdict: judge.Unknown, RetestCut: true},
 	}
 	want := `
 区分=1   0.8秒 → 0.8秒
@@ -39,9 +40,11 @@ func TestWrite(t *testing.T) {
 区分=x   実行エラー: 型が違う
 区分=12  0.10秒 → 0.11秒  (一度遅くなったが、再計測では再現せず)
 区分=13  0.5秒 → 1.5秒  (2回とも遅いが、ばらつきが大きく確定できない。--runs を増やすと分かることがある)
+区分=14  0.5秒 → 1.5秒  判定できない(測り直しでは、比較元も打ち切りになった)
 
-7件中2件が遅化: 区分=4 / 区分=10
-判定できなかった値が2件: 区分=11 / 区分=x
+8件中2件が遅化: 区分=4 / 区分=10
+判定できなかった値が3件: 区分=11 / 区分=x / 区分=14
+遅化と確定できなかった値が1件: 区分=13
 `
 	var b strings.Builder
 	if err := Write(&b, outs, false); err != nil {
