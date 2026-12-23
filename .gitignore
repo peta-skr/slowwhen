@@ -1,0 +1,13 @@
+# ビルド成果物
+/dist/
+
+# 秘密情報が入りうるファイルは、コミットできないようにしておく
+.env
+*.tfvars
+*.tfvars.json
+*.tfstate
+*.tfstate.*
+*.tfplan
+
+# Terraformの作業ディレクトリ
+.terraform/
