@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/costexplorer"
-	"github.com/aws/aws-sdk-go-v2/service/ec2"
 
 	"github.com/peta-skr/slowwhen/internal/app"
 	"github.com/peta-skr/slowwhen/internal/discord"
@@ -21,20 +19,26 @@ import (
 const webhookEnv = "DISCORD_WEBHOOK_URL"
 
 func main() {
-	region := flag.String("region", "ap-northeast-1", "調べるリージョン")
+	regions := flag.String("regions", "", "調べるリージョン(カンマ区切り)。省略すると、有効な全リージョン")
 	notify := flag.Bool("notify", false, "Discordにも送る(環境変数 "+webhookEnv+" が必要)")
 	flag.Parse()
+	if flag.NArg() > 0 {
+		// 「-regions a, b」のように空白が入ると、b から後ろは黙って無視される。
+		// 調べていないリージョンを「無駄なし」と誤解しないよう、止める。
+		fmt.Fprintf(os.Stderr, "エラー: 余分な引数があります: %q(リージョンは空白を入れず、カンマで区切ります)\n", flag.Args())
+		os.Exit(2)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	if err := run(ctx, *region, *notify); err != nil {
+	if err := run(ctx, *regions, *notify); err != nil {
 		fmt.Fprintln(os.Stderr, "エラー:", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, region string, notify bool) error {
+func run(ctx context.Context, regions string, notify bool) error {
 	// 通知先の誤りは先に見つける。有料のAPIを呼んでから気づくのはもったいない。
 	var hook discord.Webhook
 	if notify {
@@ -45,18 +49,18 @@ func run(ctx context.Context, region string, notify bool) error {
 	}
 
 	// 認証情報はSDKが探す(環境変数、~/.aws、SSOなど)。コードには書かない。
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+	cfg, err := config.LoadDefaultConfig(ctx, config.WithDefaultRegion("ap-northeast-1"))
 	if err != nil {
 		return fmt.Errorf("AWSの設定を読めません: %w", err)
 	}
 
-	r := app.Collect(ctx, ec2.NewFromConfig(cfg), costexplorer.NewFromConfig(cfg), region, time.Now())
+	r := app.NewCollector(cfg, app.ParseRegions(regions)).Collect(ctx, time.Now())
 	text := r.Text(discord.Limit)
 	fmt.Print(text)
 
 	// レポートには理由の種類だけが載る。原因を調べられるよう、詳しい内容は別に出す。
 	for _, f := range r.Failures {
-		fmt.Fprintf(os.Stderr, "詳細: %s: %v\n", f.Kind, f.Err)
+		fmt.Fprintf(os.Stderr, "詳細: %s %s: %v\n", f.Kind, f.Region, f.Err)
 	}
 
 	if notify {

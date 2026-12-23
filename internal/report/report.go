@@ -28,7 +28,10 @@ type Kind string
 const (
 	EBS       Kind = "未接続のEBS"
 	ElasticIP Kind = "未使用のElastic IP"
-	Cost      Kind = "前日の費用" // Failure でだけ使う
+
+	// ここから下は Failure でだけ使う。
+	Cost    Kind = "前日の費用"
+	Regions Kind = "リージョンの一覧"
 )
 
 // Item は、見つかった無駄1件です。
@@ -43,8 +46,9 @@ type Item struct {
 
 // Failure は、取得に失敗したもの1件です。
 type Failure struct {
-	Kind Kind
-	Err  error
+	Kind   Kind
+	Region string // リージョンに関係ない失敗なら空文字
+	Err    error
 }
 
 // 種類ごとに一覧へ載せる件数の上限です。
@@ -86,9 +90,39 @@ func (r Report) text(shown int) string {
 
 	if len(r.Failures) > 0 {
 		b.WriteString("\n⚠️ 取得できなかったもの\n")
-		for _, f := range r.Failures {
-			fmt.Fprintf(&b, "- %s: %s\n", f.Kind, reason(f.Err))
+		b.WriteString(r.failureLines())
+	}
+	return b.String()
+}
+
+// failureLines は、種類と理由が同じ失敗を1行にまとめます。
+// 権限が足りないと全リージョンで同じ失敗になり、そのまま並べると通知が埋まるためです。
+func (r Report) failureLines() string {
+	type group struct {
+		kind   Kind
+		reason string
+	}
+	var order []group
+	regions := map[group][]string{}
+	for _, f := range r.Failures {
+		g := group{f.Kind, reason(f.Err)}
+		if !slices.Contains(order, g) {
+			order = append(order, g)
 		}
+		if f.Region != "" {
+			regions[g] = append(regions[g], f.Region)
+		}
+	}
+
+	var b strings.Builder
+	for _, g := range order {
+		where := ""
+		if names := regions[g]; len(names) > 3 {
+			where = fmt.Sprintf("(%s ほか%dリージョン)", strings.Join(names[:3], "、"), len(names)-3)
+		} else if len(names) > 0 {
+			where = "(" + strings.Join(names, "、") + ")"
+		}
+		fmt.Fprintf(&b, "- %s%s: %s\n", g.kind, where, g.reason)
 	}
 	return b.String()
 }

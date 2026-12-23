@@ -29,8 +29,8 @@ Goで作り、AWS Lambdaで動かします。個人が自分のアカウント�
 | やりたいこと | コマンド |
 |---|---|
 | テストする(AWSには接続しない) | `go test ./...` |
-| 東京リージョンを調べる | `go run ./cmd/slowwhen` |
-| 別のリージョンを調べる | `go run ./cmd/slowwhen -region us-east-1` |
+| 有効な全リージョンを調べる | `go run ./cmd/slowwhen` |
+| リージョンを指定して調べる(カンマ区切りで複数可) | `go run ./cmd/slowwhen -regions us-east-1` |
 
 実行には、AWSの認証情報(`aws configure` や `aws sso login` で設定したもの)が必要です。
 

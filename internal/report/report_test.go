@@ -54,17 +54,17 @@ func TestTextFailures(t *testing.T) {
 	denied := fmt.Errorf("EBSの一覧を取得できません: %w",
 		&smithy.GenericAPIError{Code: "UnauthorizedOperation", Message: "User: arn:aws:sts::123456789012:assumed-role/x is not authorized"})
 	got := Report{Failures: []Failure{
-		{Cost, context.DeadlineExceeded},
-		{EBS, denied},
-		{ElasticIP, errors.New("dial tcp: connection refused")},
+		{Kind: Cost, Err: context.DeadlineExceeded},
+		{Kind: EBS, Region: "us-east-1", Err: denied},
+		{Kind: ElasticIP, Region: "us-east-1", Err: errors.New("dial tcp: connection refused")},
 	}}.Text(2000)
 
 	for _, want := range []string{
 		"前日の費用: 取得できませんでした\n",
 		"無駄の目安: 確認できなかったものがあります(下記)\n",
 		"- 前日の費用: 時間切れ\n",
-		"- 未接続のEBS: UnauthorizedOperation\n",
-		"- 未使用のElastic IP: 通信エラーなど\n",
+		"- 未接続のEBS(us-east-1): UnauthorizedOperation\n",
+		"- 未使用のElastic IP(us-east-1): 通信エラーなど\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("%q が無い:\n%s", want, got)
@@ -75,21 +75,38 @@ func TestTextFailures(t *testing.T) {
 	}
 }
 
+// 全リージョンで同じ失敗をしても、1行にまとまること。理由が違えば分かれること。
+func TestFailuresAreGrouped(t *testing.T) {
+	denied := &smithy.GenericAPIError{Code: "UnauthorizedOperation"}
+	got := Report{Failures: []Failure{
+		{Kind: EBS, Region: "r1", Err: denied}, {Kind: ElasticIP, Region: "r1", Err: denied},
+		{Kind: EBS, Region: "r2", Err: denied}, {Kind: EBS, Region: "r3", Err: context.DeadlineExceeded},
+		{Kind: EBS, Region: "r4", Err: denied}, {Kind: EBS, Region: "r5", Err: denied},
+	}}.failureLines()
+	want := `- 未接続のEBS(r1、r2、r4 ほか1リージョン): UnauthorizedOperation
+- 未使用のElastic IP(r1): UnauthorizedOperation
+- 未接続のEBS(r3): 時間切れ
+`
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 // 費用だけの失敗なら、無駄の集計は完全なので「一部は未確認」と書かない。
 func TestTextIncompleteMark(t *testing.T) {
 	items := []Item{{Kind: EBS, ID: "vol-1", MonthlyUSD: 1, PriceKnown: true}}
 	const mark = "※一部は未確認"
-	if got := (Report{Items: items, Failures: []Failure{{Cost, cost.ErrNoData}}}).Text(2000); strings.Contains(got, mark) {
+	if got := (Report{Items: items, Failures: []Failure{{Kind: Cost, Err: cost.ErrNoData}}}).Text(2000); strings.Contains(got, mark) {
 		t.Errorf("got:\n%s", got)
 	}
-	if got := (Report{Items: items, Failures: []Failure{{ElasticIP, cost.ErrNoData}}}).Text(2000); !strings.Contains(got, mark) {
+	if got := (Report{Items: items, Failures: []Failure{{Kind: ElasticIP, Err: cost.ErrNoData}}}).Text(2000); !strings.Contains(got, mark) {
 		t.Errorf("got:\n%s", got)
 	}
 }
 
 // 見つかった件数が多くても上限に収まり、大事な行が消えないこと。
 func TestTextLimit(t *testing.T) {
-	r := Report{Failures: []Failure{{Cost, context.DeadlineExceeded}}}
+	r := Report{Failures: []Failure{{Kind: Cost, Err: context.DeadlineExceeded}}}
 	for i := range 300 {
 		for _, kind := range []Kind{EBS, ElasticIP} {
 			r.Items = append(r.Items, Item{

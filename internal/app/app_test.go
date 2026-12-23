@@ -22,22 +22,31 @@ var (
 )
 
 // fakeEC2 は、EBSとElastic IPを1件ずつ返します。エラーを入れると、その操作だけ失敗します。
-type fakeEC2 struct{ volumesErr, addressesErr error }
+type fakeEC2 struct {
+	region                               string
+	volumesErr, addressesErr, regionsErr error
+}
 
 func (f fakeEC2) DescribeVolumes(context.Context, *ec2.DescribeVolumesInput, ...func(*ec2.Options)) (*ec2.DescribeVolumesOutput, error) {
 	return &ec2.DescribeVolumesOutput{Volumes: []types.Volume{{
-		VolumeId: aws.String("vol-1"), VolumeType: types.VolumeTypeGp3, Size: aws.Int32(100),
-		AvailabilityZone: aws.String("ap-northeast-1a"), CreateTime: aws.Time(now.AddDate(0, 0, -10)),
+		VolumeId: aws.String("vol-" + f.region), VolumeType: types.VolumeTypeGp3, Size: aws.Int32(100),
+		AvailabilityZone: aws.String(f.region + "a"), CreateTime: aws.Time(now.AddDate(0, 0, -10)),
 	}}}, f.volumesErr
 }
 
 func (f fakeEC2) DescribeAddresses(context.Context, *ec2.DescribeAddressesInput, ...func(*ec2.Options)) (*ec2.DescribeAddressesOutput, error) {
-	return &ec2.DescribeAddressesOutput{Addresses: []types.Address{{PublicIp: aws.String("203.0.113.2")}}}, f.addressesErr
+	return &ec2.DescribeAddressesOutput{Addresses: []types.Address{{PublicIp: aws.String("ip-" + f.region)}}}, f.addressesErr
+}
+
+func (f fakeEC2) DescribeRegions(context.Context, *ec2.DescribeRegionsInput, ...func(*ec2.Options)) (*ec2.DescribeRegionsOutput, error) {
+	return &ec2.DescribeRegionsOutput{Regions: []types.Region{
+		{RegionName: aws.String("ap-northeast-1")}, {RegionName: aws.String("us-east-1")},
+	}}, f.regionsErr
 }
 
 type fakeCost struct{ err error }
 
-func (f fakeCost) GetCostAndUsage(_ context.Context, in *costexplorer.GetCostAndUsageInput, _ ...func(*costexplorer.Options)) (*costexplorer.GetCostAndUsageOutput, error) {
+func (f fakeCost) GetCostAndUsage(context.Context, *costexplorer.GetCostAndUsageInput, ...func(*costexplorer.Options)) (*costexplorer.GetCostAndUsageOutput, error) {
 	day := func(date string) costtypes.ResultByTime {
 		return costtypes.ResultByTime{
 			TimePeriod: &costtypes.DateInterval{Start: aws.String(date)},
@@ -47,38 +56,71 @@ func (f fakeCost) GetCostAndUsage(_ context.Context, in *costexplorer.GetCostAnd
 	return &costexplorer.GetCostAndUsageOutput{ResultsByTime: []costtypes.ResultByTime{day("2026-12-21"), day("2026-12-22")}}, f.err
 }
 
-// どれか1つ、または全部が失敗しても、残りの結果と失敗の両方が揃うこと。
+// どこが失敗しても、残りの結果と失敗の両方が揃うこと。
 func TestCollect(t *testing.T) {
+	const tokyo, virginia = "ap-northeast-1", "us-east-1"
+	all := []string{"vol-" + tokyo, "ip-" + tokyo, "vol-" + virginia, "ip-" + virginia}
+
 	tests := map[string]struct {
-		ec2   fakeEC2
-		cost  fakeCost
-		items []report.Kind
-		fails []report.Kind
+		regions []string
+		ec2     map[string]fakeEC2 // 失敗させたいリージョンだけ書く
+		cost    fakeCost
+		items   []string
+		fails   []report.Failure
 	}{
-		"全部成功":          {items: []report.Kind{report.EBS, report.ElasticIP}},
-		"費用だけ失敗":        {cost: fakeCost{errFake}, items: []report.Kind{report.EBS, report.ElasticIP}, fails: []report.Kind{report.Cost}},
-		"EBSだけ失敗":       {ec2: fakeEC2{volumesErr: errFake}, items: []report.Kind{report.ElasticIP}, fails: []report.Kind{report.EBS}},
-		"ElasticIPだけ失敗": {ec2: fakeEC2{addressesErr: errFake}, items: []report.Kind{report.EBS}, fails: []report.Kind{report.ElasticIP}},
-		"全部失敗": {ec2: fakeEC2{errFake, errFake}, cost: fakeCost{errFake},
-			fails: []report.Kind{report.Cost, report.EBS, report.ElasticIP}},
+		"全リージョンを調べる":  {items: all},
+		"指定したリージョンだけ": {regions: []string{virginia}, items: all[2:]},
+		"費用だけ失敗": {cost: fakeCost{errFake}, items: all,
+			fails: []report.Failure{{Kind: report.Cost, Err: errFake}}},
+		"1リージョンのEBSだけ失敗": {ec2: map[string]fakeEC2{tokyo: {volumesErr: errFake}}, items: all[1:],
+			fails: []report.Failure{{Kind: report.EBS, Region: tokyo, Err: errFake}}},
+		"1リージョンのElastic IPだけ失敗": {ec2: map[string]fakeEC2{virginia: {addressesErr: errFake}}, items: all[:3],
+			fails: []report.Failure{{Kind: report.ElasticIP, Region: virginia, Err: errFake}}},
+		"リージョンの一覧に失敗しても費用は残る": {ec2: map[string]fakeEC2{tokyo: {regionsErr: errFake}},
+			fails: []report.Failure{{Kind: report.Regions, Err: errFake}}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			r := Collect(t.Context(), tt.ec2, tt.cost, "ap-northeast-1", now)
+			c := Collector{
+				Cost: tt.cost,
+				EC2: func(region string) EC2API {
+					f := tt.ec2[region]
+					f.region = region
+					return f
+				},
+				Regions:    tt.regions,
+				HomeRegion: tokyo,
+			}
+			r := c.Collect(t.Context(), now)
 
-			var items, fails []report.Kind
+			var items []string
 			for _, it := range r.Items {
-				items = append(items, it.Kind)
+				items = append(items, it.ID)
 			}
-			for _, f := range r.Failures {
-				fails = append(fails, f.Kind)
+			if !slices.Equal(items, tt.items) {
+				t.Errorf("items = %v, want %v", items, tt.items)
 			}
-			if !slices.Equal(items, tt.items) || !slices.Equal(fails, tt.fails) {
-				t.Errorf("items=%v fails=%v", items, fails)
+			same := func(a, b report.Failure) bool {
+				return a.Kind == b.Kind && a.Region == b.Region && errors.Is(a.Err, b.Err)
+			}
+			if !slices.EqualFunc(r.Failures, tt.fails, same) {
+				t.Errorf("failures = %v, want %v", r.Failures, tt.fails)
 			}
 			if (r.Cost == nil) != (tt.cost.err != nil) {
 				t.Errorf("費用が %v", r.Cost)
 			}
 		})
+	}
+}
+
+func TestParseRegions(t *testing.T) {
+	for in, want := range map[string][]string{
+		"":                           nil,
+		"us-east-1":                  {"us-east-1"},
+		"ap-northeast-1, us-east-1,": {"ap-northeast-1", "us-east-1"},
+	} {
+		if got := ParseRegions(in); !slices.Equal(got, want) {
+			t.Errorf("ParseRegions(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
