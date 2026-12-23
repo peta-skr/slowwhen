@@ -4,13 +4,17 @@ package report
 import (
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/peta-skr/slowwhen/internal/compare"
 	"github.com/peta-skr/slowwhen/internal/judge"
+	"github.com/peta-skr/slowwhen/internal/plan"
 )
+
+const maxCauses = 3
 
 // Write は結果を書き出す。
 func Write(w io.Writer, outs []compare.Outcome) error {
@@ -87,8 +91,34 @@ func line(o compare.Outcome) string {
 
 func writeDetail(b *strings.Builder, o compare.Outcome) {
 	if o.BaseRows != o.TargetRows && !o.TargetCut {
-		fmt.Fprintf(b, "  注意: 結果の行数が違う (%s行 → %s行)\n", count(o.BaseRows), count(o.TargetRows))
+		fmt.Fprintf(b, "  注意: 結果の行数が違う (%s行 → %s行)\n", count(float64(o.BaseRows)), count(float64(o.TargetRows)))
 	}
+	if o.PlanErr != nil {
+		fmt.Fprintf(b, "  実行計画を取得できず、原因の候補を示せない: %v\n", o.PlanErr)
+		return
+	}
+	for i, c := range o.Causes {
+		if i == maxCauses {
+			fmt.Fprintf(b, "  ほかに見積りが外れた箇所が%d件\n", len(o.Causes)-maxCauses)
+			break
+		}
+		fmt.Fprintf(b, "  原因候補: %s\n    %s\n", c.Where, estimate(c))
+	}
+	switch {
+	case len(o.Causes) > 0:
+	case o.NoActuals:
+		b.WriteString("  比較先を最後まで実行できず、原因の候補を示せない\n")
+	default:
+		b.WriteString("  見積りが大きく外れた箇所はない\n")
+	}
+}
+
+func estimate(c plan.Cause) string {
+	s := fmt.Sprintf("見積り %s行 / 実際 %s行", count(c.Estimated), count(c.Actual))
+	if c.Loops >= 2 {
+		s += fmt.Sprintf(" (1回あたり。%s回実行)", count(c.Loops))
+	}
+	return s
 }
 
 func duration(d time.Duration, cut bool, digits int) string {
@@ -99,8 +129,8 @@ func duration(d time.Duration, cut bool, digits int) string {
 }
 
 // count は 48000 を 48,000 と書く。
-func count(n int64) string {
-	s := strconv.FormatInt(n, 10)
+func count(f float64) string {
+	s := strconv.FormatInt(int64(math.Round(f)), 10)
 	for i := len(s) - 3; i > 0; i -= 3 {
 		s = s[:i] + "," + s[i:]
 	}

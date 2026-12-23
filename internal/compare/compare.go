@@ -1,4 +1,4 @@
-// Package compare は、値ごとに比較元と比較先を交互に測り、遅くなった値を求める。
+// Package compare は、値ごとに比較元と比較先を交互に測り、遅くなった値と原因の候補を求める。
 package compare
 
 import (
@@ -10,12 +10,14 @@ import (
 
 	"github.com/peta-skr/slowwhen/internal/judge"
 	"github.com/peta-skr/slowwhen/internal/pg"
+	"github.com/peta-skr/slowwhen/internal/plan"
 )
 
 // Query は、値を渡して実行できるSELECT文。*pg.Query が満たす。
 type Query interface {
 	// Run は実行時間と行数を返す。時間切れなら pg.ErrTimeout を返す。
 	Run(ctx context.Context, args [][]byte) (time.Duration, int64, error)
+	Explain(ctx context.Context, args [][]byte, analyze bool) (*plan.Node, error)
 }
 
 // Case は、パラメータに入れる値の1組。
@@ -44,6 +46,11 @@ type Outcome struct {
 	Vanished           bool // 1回目は遅かったが、測り直すと再現しなかった
 	Unconfirmed        bool // 2回とも遅かったが、ばらつきが大きく確定できない
 	RetestCut          bool // 測り直しで比較元が打ち切りになり、比べられなかった
+
+	// 以下は Verdict が Slow のときだけ入る
+	Causes    []plan.Cause
+	NoActuals bool  // 比較先を最後まで実行できず、行数の実測がない
+	PlanErr   error // 実行計画を取れなかった
 }
 
 // Run は全部の値を測って判定する。
@@ -81,6 +88,13 @@ func Run(ctx context.Context, base, target Query, cases []Case, opt Options) ([]
 	outs := make([]Outcome, len(ms))
 	for i, c := range ms {
 		outs[i] = c.outcome(opt.Rule)
+		if c.err != nil || c.verdict != judge.Slow {
+			continue
+		}
+		opt.Progress(c.Label + " の実行計画を取得")
+		if err := m.explain(ctx, c, &outs[i]); err != nil {
+			return nil, err
+		}
 	}
 	return outs, nil
 }
@@ -193,6 +207,28 @@ func (m *measurer) pair(ctx context.Context, c *measurement, i int) error {
 		if i > 0 {
 			*s.times = append(*s.times, elapsed)
 		}
+	}
+	return nil
+}
+
+// explain は、遅化した値の比較先の実行計画を取り、原因の候補を求める。
+func (m *measurer) explain(ctx context.Context, c *measurement, o *Outcome) error {
+	if !c.target.finished {
+		o.NoActuals = true
+		return nil
+	}
+	target, err := m.target.Explain(ctx, c.Args, true)
+	var fatal *pg.FatalError
+	if errors.As(err, &fatal) {
+		return fmt.Errorf("%s: %w", c.Label, err)
+	}
+	switch {
+	case errors.Is(err, pg.ErrTimeout):
+		o.NoActuals = true
+	case err != nil:
+		o.PlanErr = err
+	default:
+		o.Causes = plan.Causes(target)
 	}
 	return nil
 }

@@ -1,8 +1,8 @@
 // Package sqlcheck は、DBに送る前にSQLが1つのSELECT文かどうかを調べる。
 //
 // ここは早い段階で分かりやすく断るための関門で、最終的な防御ではない。
-// SELECT INTO や WITH の中の DELETE など、SELECTの形をした書き込みは、
-// 読み取り専用トランザクション(internal/pg)が止める。
+// SELECTの形をした書き込みは internal/pg が止める。WITH の中の DELETE などは実行前に計画を見て断り、
+// SELECT INTO や書き込む関数は読み取り専用トランザクションが止める。
 package sqlcheck
 
 import (
