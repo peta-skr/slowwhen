@@ -17,7 +17,7 @@
 
 ```sh
 git switch part2-run-safely
-git diff part1-reproduce part2-run-safely   # 足した分だけを見る
+git diff origin/part1-reproduce origin/part2-run-safely   # 足した分だけを見る
 ```
 
 各ブランチのREADMEに、その段階での動かし方がある。テストはpart2から `docker compose run --rm test` で動く。`acceptance_test.go` を先に読むと、その段階で何ができればよいのかが分かる。
@@ -32,6 +32,6 @@ git diff part1-reproduce part2-run-safely   # 足した分だけを見る
 
 **part4。** `internal/plan/cause.go` の `find` が中心。計画を下からたどり、下のノードで挙げた分を差し引く。
 
-**part5。** `internal/plan/live_test.go` の一覧が、part4の方法では間違える計画の例になっている。part4のコードのままこのテストを動かすと、どれが失敗するかが分かる。
+**part5。** `internal/plan/live_test.go` に足した例のほとんどは、part4の方法では間違える計画。`git diff origin/part4-cause origin/part5-precise-cause -- internal/plan` で、例と直し方を見比べる。
 
 **part6。** `demo/run.sh` と `demo/check.sh` を読むと、使い方と確かめ方が分かる。

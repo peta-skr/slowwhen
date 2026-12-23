@@ -136,6 +136,9 @@ func Test_本物の計画で原因の候補を挙げる(t *testing.T) {
 		{"UNION ALL", serial, `SELECT id FROM item UNION ALL SELECT id FROM pair`, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			if strings.Contains(c.sql, "row_number") && strings.HasPrefix(conn.PgConn().ParameterStatus("server_version"), "14") {
+				t.Skip("上位だけを読んで止まるのはPostgreSQL 15から。14では最後まで読むので、本当に見積りが外れる")
+			}
 			options := strings.ReplaceAll(url.PathEscape(c.options+"-c search_path=plan_test -c jit=off"), "=", "%3D")
 			client, err := pg.Connect(ctx, db+"?options="+options, 20*time.Second)
 			if err != nil {
